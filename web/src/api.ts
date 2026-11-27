@@ -24,7 +24,7 @@ export interface Run {
 }
 
 export interface StepState {
-  name: string; status: Status; exit_code: number; started_at?: string; finished_at?: string; log_offset: number
+  name: string; status: Status; exit_code: number; started_at?: string; finished_at?: string; log_offset: number; group?: string
 }
 
 export interface Job {
@@ -40,14 +40,15 @@ export interface GraphNode {
 }
 
 export interface Artifact { id: number; run_id: number; job_id: number; path: string; size: number; created_at: string }
-export interface TestCase { id: number; job_id: number; suite: string; name: string; status: 'passed' | 'failed' | 'skipped'; duration_ms: number; message: string }
+export interface TestCase { id: number; job_id: number; suite: string; name: string; status: 'passed' | 'failed' | 'skipped'; duration_ms: number; message: string; quarantined?: boolean }
 
 export interface Agent {
   id: number; name: string; labels: string[]; capacity: number; builtin: boolean; disabled: boolean; version: string
   os: string; arch: string; executors: string[]; last_seen: string | null; created_at: string; online: boolean; running: number
 }
 
-export interface Secret { id: number; name: string; pipeline_id: number; description: string; updated_by: string; updated_at: string }
+export interface Secret { id: number; name: string; pipeline_id: number; provider: '' | 'vault' | 'aws' | 'gcp'; ref: string; description: string; updated_by: string; updated_at: string }
+export interface SecretProvider { name: 'vault' | 'aws' | 'gcp'; label: string; configured: boolean; detail: string; ref_example: string }
 
 export interface Param { name: string; type?: string; default?: string; options?: string[]; description?: string; required?: boolean }
 
@@ -140,3 +141,12 @@ export const can = (u: User | null, role: Role) => {
   const rank: Record<Role, number> = { viewer: 1, developer: 2, maintainer: 3, admin: 4 }
   return !!u && rank[u.role] >= rank[role]
 }
+
+// Server-wide notification rules (Settings → Notifications).
+export type NotifyChannel = 'slack' | 'discord' | 'teams' | 'webhook' | 'email'
+export type NotifyEvent = 'started' | 'approval' | 'success' | 'failure' | 'fixed' | 'changed' | 'cancelled' | 'always'
+export interface NotifyRule {
+  id: string; name: string; enabled: boolean; channel: NotifyChannel; target: string
+  events: NotifyEvent[]; pipelines: string[]; branches: string[]
+}
+export interface NotifyConfig { rules: NotifyRule[]; events: NotifyEvent[]; default_events: NotifyEvent[]; smtp_ready: boolean }

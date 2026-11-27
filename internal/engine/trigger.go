@@ -86,6 +86,7 @@ func (e *Engine) Trigger(ctx context.Context, req TriggerRequest) (*store.Run, e
 		}
 		_ = e.Store.UpdateRunStatus(ctx, run.ID, store.StatusFailed, run.Error)
 		e.Logs.Publish(logs.Event{Type: "run", RunID: run.ID})
+		e.reportStatus(run.ID)
 		return run, nil
 	}
 	if req.Config == "" {
@@ -111,6 +112,7 @@ func (e *Engine) Trigger(ctx context.Context, req TriggerRequest) (*store.Run, e
 		return nil, err
 	}
 	e.Logs.Publish(logs.Event{Type: "run", RunID: run.ID})
+	e.reportStatus(run.ID)
 	e.Kick()
 	return run, nil
 }

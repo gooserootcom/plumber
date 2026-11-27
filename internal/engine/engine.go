@@ -31,6 +31,7 @@ type Engine struct {
 	Store   *store.Store
 	Logs    *logs.Store
 	Box     *secrets.Box
+	Ext     *secrets.External // Vault / AWS / GCP secret references
 	DataDir string
 	WorkDir string
 	Catalog *jenkins.Catalog
@@ -49,17 +50,19 @@ type Engine struct {
 	cronIDs map[int64][]cron.EntryID
 
 	evalMu sync.Mutex
+
+	status statusReporter
 }
 
 // New creates an engine.
 func New(st *store.Store, lg *logs.Store, box *secrets.Box, dataDir, workDir string, log *slog.Logger) *Engine {
 	return &Engine{
-		Store: st, Logs: lg, Box: box, DataDir: dataDir, WorkDir: workDir, Log: log,
+		Store: st, Logs: lg, Box: box, Ext: secrets.ExternalFromEnv(), DataDir: dataDir, WorkDir: workDir, Log: log,
 		Catalog: &jenkins.Catalog{},
 		kick:    make(chan struct{}, 1),
 		wake:    make(chan struct{}),
 		specs:   map[int64]*pipeline.Spec{},
-		cron:    cron.New(cron.WithParser(cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor))),
+		cron:    cron.New(cron.WithParser(pipeline.CronParser)),
 		cronIDs: map[int64][]cron.EntryID{},
 	}
 }
@@ -264,30 +267,7 @@ func (e *Engine) scheduleCron(p *store.Pipeline, spec *pipeline.Spec) {
 	if spec == nil {
 		return
 	}
-	pid := p.ID
-	for _, expr := range spec.On.Cron {
-		id, err := e.cron.AddFunc(expr, func() {
-			ctx := context.Background()
-			pl, err := e.Store.GetPipeline(ctx, pid)
-			if err != nil || pl.Paused {
-				return
-			}
-			if _, err := e.Trigger(ctx, TriggerRequest{PipelineID: pid, Trigger: "cron", Actor: "cron", Event: "cron", Branch: pl.Branch}); err != nil {
-				e.Log.Warn("cron trigger", "pipeline", pl.Name, "err", err)
-			}
-		})
-		if err != nil {
-			e.Log.Warn("invalid cron", "pipeline", p.Name, "expr", expr, "err", err)
-			continue
-		}
-		e.cronIDs[p.ID] = append(e.cronIDs[p.ID], id)
-	}
-	if spec.On.Poll != "" {
-		id, err := e.cron.AddFunc(spec.On.Poll, func() { e.poll(pid) })
-		if err == nil {
-			e.cronIDs[p.ID] = append(e.cronIDs[p.ID], id)
-		}
-	}
+	e.addSchedules(p, spec)
 }
 
 func (e *Engine) poll(pid int64) {
@@ -345,28 +325,69 @@ func (e *Engine) secretValue(ctx context.Context, pipelineID int64, name string)
 	if err != nil {
 		return "", err
 	}
-	enc, ok := all[name]
+	sec, ok := all[name]
 	if !ok {
 		return "", fmt.Errorf("secret %q not found", name)
 	}
-	return e.Box.Open(enc)
+	return e.openSecret(ctx, sec)
 }
 
-// Secrets decrypts every secret visible to a pipeline.
+// openSecret decrypts a local secret or fetches an external one.
+func (e *Engine) openSecret(ctx context.Context, sec *store.Secret) (string, error) {
+	if sec.Provider == "" {
+		v, err := e.Box.Open(sec.ValueEnc)
+		if err != nil {
+			return "", fmt.Errorf("secret %s: cannot decrypt (master key changed?)", sec.Name)
+		}
+		return v, nil
+	}
+	if e.Ext == nil {
+		return "", fmt.Errorf("secret %s: external secret providers are not enabled", sec.Name)
+	}
+	v, err := e.Ext.Resolve(ctx, sec.Provider, sec.Ref)
+	if err != nil {
+		return "", fmt.Errorf("secret %s (%s:%s): %w", sec.Name, sec.Provider, sec.Ref, err)
+	}
+	return v, nil
+}
+
+// Secrets decrypts every secret visible to a pipeline, fetching external
+// references (Vault, AWS, GCP) in parallel. On error the returned map holds
+// whatever did resolve.
 func (e *Engine) Secrets(ctx context.Context, pipelineID int64) (map[string]string, error) {
 	all, err := e.Store.SecretsFor(ctx, pipelineID)
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[string]string, len(all))
-	for k, enc := range all {
-		v, err := e.Box.Open(enc)
-		if err != nil {
-			return nil, fmt.Errorf("secret %s: cannot decrypt (master key changed?)", k)
-		}
-		out[k] = v
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	type res struct {
+		name, val string
+		err       error
 	}
-	return out, nil
+	ch := make(chan res, len(all))
+	sem := make(chan struct{}, 8)
+	for _, sec := range all {
+		go func() {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			v, err := e.openSecret(ctx, sec)
+			ch <- res{sec.Name, v, err}
+		}()
+	}
+	out := make(map[string]string, len(all))
+	var errs []error
+	for range all {
+		r := <-ch
+		if r.err != nil {
+			errs = append(errs, r.err)
+			continue
+		}
+		out[r.name] = r.val
+	}
+	// The map is still returned on error so best-effort callers (notifications,
+	// commit status) keep working with the secrets that did resolve.
+	return out, errors.Join(errs...)
 }
 
 // UpstreamFinished triggers pipelines that listen for another pipeline's completion.

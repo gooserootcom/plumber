@@ -165,6 +165,11 @@ func (e *Engine) assignment(ctx context.Context, j *store.Job, agent *store.Agen
 	if a.Env == nil {
 		a.Env = map[string]string{}
 	}
+	if qs, err := e.Store.QuarantinedTests(ctx, p.ID); err == nil {
+		for _, q := range qs {
+			a.Quarantined = append(a.Quarantined, store.TestKey(q.Suite, q.Name))
+		}
+	}
 	if dir, ok := strings.CutPrefix(p.RepoURL, "local:"); ok { // `goose run`
 		a.Repo = runner.Repo{LocalPath: dir, Branch: run.Branch, Commit: run.CommitSHA}
 	}

@@ -292,7 +292,8 @@ The full reference is built into the app under **Docs** (also see
 | `jobs.<id>.tests` / `artifacts` / `cache` | JUnit globs, files to keep, cache `key` + `paths` |
 | `jobs.<id>.retry` / `timeout` / `allow_failure` | Resilience |
 | `steps[]` | A bare string is a shell command. Otherwise `run:` or `uses:` (plugin) with `with:`, `env:`, `if:`, `retry`, `timeout`, `continue_on_error` |
-| `notify:` | Slack, webhook or email on failure, fixed, success and other events |
+| `notify:` | Slack, Discord, Teams, webhook or email on `started`, `approval`, `success`, `failure`, `fixed`, `changed`, `cancelled` or `always` (default: failure, fixed). Server-wide rules live in **Settings → Notifications** |
+| `commit_status:` | Report the run on the commit / pull request (on by default, see [section 6](#commit-status-on-pull-requests)) |
 | `concurrency` / `cancel_previous` | Limit parallel runs, or cancel older runs on the same branch |
 
 **Passing data between steps and jobs:**
@@ -352,6 +353,50 @@ on a schedule instead.
 
 Status badge: `<server>/badge/<pipeline>.svg`.
 
+### Commit status on pull requests
+
+Plumber reports each run back to the Git host as a commit status. The commit and its pull request
+show the result (pending while the run is queued, running or waiting for approval, then ✅ or ❌),
+and the status links to the run. The check is named `plumber/<pipeline>`, so you can make it a
+**required check** in branch protection (GitHub: Settings → Branches → *Require status checks*;
+GitLab: Settings → Merge requests → *Pipelines must succeed*, which counts external statuses;
+Bitbucket: branch restrictions → *Minimum successful builds*; Gitea/Forgejo: branch protection →
+*Enable status check*).
+
+It works with no configuration when all of these hold:
+
+- the pipeline has a **repository URL** on GitHub, GitLab.com, Bitbucket Cloud, Codeberg or another
+  host Plumber can recognise from its name (`gitlab.*`, `gitea.*`, `forgejo.*`, `*.ghe.com`);
+- the pipeline's **git credential** is a token (not an SSH key) that can write commit statuses;
+- the run knows its commit, which is true for push, tag, pull request and poll runs, and for
+  manual runs of a `goose.yml` stored in the repository.
+
+| Host | Token needs | API used |
+|---|---|---|
+| GitHub | Classic PAT with `repo:status` (or `repo`), or a fine-grained token with **Commit statuses: write** | `POST /repos/{owner}/{repo}/statuses/{sha}` |
+| GitLab | Personal/project access token with `api` scope, Developer role | `POST /projects/{id}/statuses/{sha}` |
+| Gitea / Forgejo | Token with `write:repository` | `POST /repos/{owner}/{repo}/statuses/{sha}` |
+| Bitbucket Cloud | `user:app-password` or a repository access token with *Repositories: read & write* | `POST /repositories/{ws}/{repo}/commit/{sha}/statuses/build` |
+
+Override the defaults, or turn reporting off, in `goose.yml`:
+
+```yaml
+commit_status:
+  context: ci/backend                          # check name (default plumber/<pipeline>)
+  token: ${{ secrets.STATUS_TOKEN }}           # default: the pipeline's git credential
+  provider: gitlab                             # github | gitlab | gitea | bitbucket, for self-hosted hosts
+  api_url: https://git.example.com/api/v4      # default: derived from the repository URL
+
+# or
+commit_status: false
+```
+
+For a self-hosted host with a name Plumber can't recognise, set `provider` (and `api_url` if the
+API isn't at the usual path: `/api/v3` for GitHub Enterprise, `/api/v4` for GitLab, `/api/v1` for
+Gitea). If a status can't be posted, the run is unaffected; the error goes to the server log and,
+once per run, to the audit log as `commit_status.failed`. Set `--url` to Plumber's public address
+so the status links work for reviewers.
+
 ---
 
 ## 7. Agents, secrets, plugins and settings
@@ -380,6 +425,28 @@ holds secrets that only that pipeline can use and that override global ones. Use
 repository **Credential** to clone private repositories.
 
 ![Secrets](images/20-secrets.png)
+
+#### External secret managers
+
+A secret can also point at **HashiCorp Vault**, **AWS Secrets Manager** or **GCP Secret Manager**
+instead of holding a value. Choose the **Source** when adding the secret and enter a reference.
+Plumber stores only the reference, fetches the value when a job starts, and masks it like any
+other secret. Pipelines don't change: it is still `${{ secrets.NAME }}`.
+
+| Source | Reference | Credentials (server environment) |
+|---|---|---|
+| Vault | `secret/data/myapp#password` (API path without `/v1/`; KV v2 may omit `/data/`) | `VAULT_ADDR` + `VAULT_TOKEN`, or AppRole (`VAULT_ROLE_ID`, `VAULT_SECRET_ID[_FILE]`, `VAULT_APPROLE_MOUNT`), or Kubernetes auth (`VAULT_K8S_ROLE`, `VAULT_K8S_MOUNT`). Also `VAULT_NAMESPACE`, `VAULT_CACERT`, `VAULT_SKIP_VERIFY` |
+| AWS | `prod/myapp/db#password` or a full ARN; `?version_stage=AWSPREVIOUS` / `?version_id=` before `#` | Standard chain: `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`, EKS web identity (IRSA), `~/.aws/credentials` (`AWS_PROFILE`), ECS task role, EC2 instance profile. Region from the ARN or `AWS_REGION` |
+| GCP | `projects/p/secrets/db/versions/latest`, or `db[@version]` in `GOOGLE_CLOUD_PROJECT` | `GOOGLE_APPLICATION_CREDENTIALS` (service account key or gcloud user ADC), gcloud ADC, or the metadata server (GKE workload identity / GCE) |
+
+`#key` selects one field when the stored value is a JSON object. Leave it off to get the whole
+value (a single-key object is unwrapped automatically). Saving a reference checks that Plumber can
+read it, unless you tick **Save without checking**. The Secrets page shows which providers are ready.
+
+Values are cached for 5 minutes (`GOOSE_SECRETS_CACHE_TTL`, `0` disables caching). If the backend is
+unreachable, the last good value is used for up to an hour. After that, jobs fail with an error naming the
+secret, so a broken reference never quietly becomes an empty string. Over the API:
+`POST /api/secrets {"name":"DB_PASSWORD","provider":"vault","ref":"secret/myapp#password"}`.
 
 ### Plugins
 
@@ -429,6 +496,7 @@ goose version
 | Job stays **Queued** | An online agent has every label in `runs_on` and free capacity (see **Agents**) |
 | `image:` jobs fail | The agent can reach Docker (mount `/var/run/docker.sock` when running Plumber in Docker) |
 | Secrets unreadable after moving servers | Copy `master.key` along with `goose.db`, or set the same `GOOSE_MASTER_KEY` |
+| Run fails with `secret X (vault:…)` | The server has credentials for that provider (Secrets page → External secret managers) and its policy/IAM role can read the path |
 
 ---
 

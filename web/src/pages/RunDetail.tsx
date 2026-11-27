@@ -17,7 +17,7 @@ export default function RunDetail() {
   const toast = useToast()
   const [d, setD] = useState<Detail | null>(null)
   const [err, setErr] = useState('')
-  const [tab, setTab] = useState<Tab>('logs')
+  const [tab, setTab] = useState<Tab>(() => (['logs', 'tests', 'artifacts', 'config', 'params'].includes(sp.get('tab') || '') ? sp.get('tab') as Tab : 'logs'))
   const [cancel, setCancel] = useState(false)
   const [busy, setBusy] = useState(false)
   const canRun = useCan('developer')
@@ -206,7 +206,7 @@ function TestsTab({ runId, summary, jobs }: { runId: number; summary: Detail['te
           <Fragment key={c.id}>
             <tr className={c.message ? 'is-click' : ''} onClick={() => c.message && setOpen(open === c.id ? null : c.id)}>
               <td><StatusIcon status={c.status === 'passed' ? 'success' : c.status} size={18} /></td>
-              <td className="is-strong">{c.name}</td><td className="gr-muted">{c.suite}</td><td className="gr-muted">{jobName(c.job_id)}</td>
+              <td className="is-strong">{c.name}{c.quarantined && <> <Badge tone="outline" title="Quarantined for this pipeline: a failure doesn't fail the job">quarantined</Badge></>}</td><td className="gr-muted">{c.suite}</td><td className="gr-muted">{jobName(c.job_id)}</td>
               <td style={{ textAlign: 'right' }} className="mono">{c.duration_ms} ms</td>
             </tr>
             {open === c.id && <tr><td /><td colSpan={4}><pre className="mono" style={{ whiteSpace: 'pre-wrap', margin: 0, color: 'var(--danger)' }}>{c.message}</pre></td></tr>}

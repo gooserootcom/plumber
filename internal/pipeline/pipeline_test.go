@@ -3,6 +3,8 @@ package pipeline
 import (
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 const sample = `
@@ -155,5 +157,75 @@ func TestImportJenkinsfile(t *testing.T) {
 	}
 	if !strings.Contains(s.Jobs["deploy"].Steps[0].Run, "${{ params.ENV }}") {
 		t.Errorf("param conversion: %q", s.Jobs["deploy"].Steps[0].Run)
+	}
+}
+
+func TestCommitStatusConfig(t *testing.T) {
+	base := "jobs:\n  a: { steps: [echo] }\n"
+	s, err := Parse([]byte(base))
+	if err != nil || !s.CommitStatus.Enabled() {
+		t.Fatalf("default must be enabled: %v", err)
+	}
+	s, err = Parse([]byte("commit_status: false\n" + base))
+	if err != nil || s.CommitStatus.Enabled() {
+		t.Fatalf("false must disable: %v %+v", err, s.CommitStatus)
+	}
+	s, err = Parse([]byte("commit_status: { context: ci/x, provider: gitlab, api_url: https://g/api/v4, token: t }\n" + base))
+	if err != nil || s.CommitStatus.Context != "ci/x" || s.CommitStatus.Provider != "gitlab" || !s.CommitStatus.Enabled() {
+		t.Fatalf("mapping: %v %+v", err, s.CommitStatus)
+	}
+	if _, err = Parse([]byte("commit_status: { provider: svn }\n" + base)); err == nil || !strings.Contains(err.Error(), "commit_status.provider") {
+		t.Fatalf("bad provider must fail: %v", err)
+	}
+	if _, err = Parse([]byte("commit_status: { contxt: x }\n" + base)); err == nil || !strings.Contains(err.Error(), "contxt") {
+		t.Fatalf("unknown key must fail: %v", err)
+	}
+	if _, err = Parse([]byte("commit_status: maybe\n" + base)); err == nil {
+		t.Fatal("non-bool scalar must fail")
+	}
+	out, _ := yaml.Marshal(&Spec{CommitStatus: &CommitStatus{Disabled: true}, Jobs: map[string]*Job{}})
+	if !strings.Contains(string(out), "commit_status: false") {
+		t.Fatalf("disabled must marshal as false:\n%s", out)
+	}
+}
+
+func TestParallelGroups(t *testing.T) {
+	s, err := Parse([]byte(`
+jobs:
+  a:
+    steps:
+      - npm ci
+      - name: Checks
+        fail_fast: true
+        parallel:
+          - npm run lint
+          - { name: unit, run: npm test, retry: 1 }
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := s.Jobs["a"].Steps[1]
+	if !g.IsGroup() || len(g.Parallel) != 2 || !g.FailFast || g.Parallel[0].Run != "npm run lint" || g.Parallel[1].Retry != 1 {
+		t.Fatalf("group parsed wrong: %+v", g)
+	}
+	if l := (Step{Parallel: []Step{{Run: "a"}, {Name: "b", Run: "x"}}}).Label(); l != "Parallel: a, b" {
+		t.Errorf("label = %q", l)
+	}
+	bad := map[string]string{
+		"nested":         "jobs: { a: { steps: [ { parallel: [ { parallel: [ x ] } ] } ] } }",
+		"run on group":   "jobs: { a: { steps: [ { run: x, parallel: [ y ] } ] } }",
+		"retry on group": "jobs: { a: { steps: [ { retry: 2, parallel: [ y ] } ] } }",
+		"fail_fast step": "jobs: { a: { steps: [ { run: x, fail_fast: true } ] } }",
+		"empty child":    "jobs: { a: { steps: [ { parallel: [ { name: n } ] } ] } }",
+	}
+	want := map[string]string{
+		"nested": "cannot be nested", "run on group": "cannot have run", "retry on group": "cannot have run",
+		"fail_fast step": "fail_fast only applies", "empty child": "parallel step 1 needs 'run' or 'uses'",
+	}
+	for name, src := range bad {
+		_, err := Parse([]byte(src))
+		if err == nil || !strings.Contains(err.Error(), want[name]) {
+			t.Errorf("%s: err = %v, want %q", name, err, want[name])
+		}
 	}
 }

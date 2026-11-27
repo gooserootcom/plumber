@@ -58,8 +58,8 @@ the description. `go test ./examples` checks that every example validates.
 | **Results** | Live-streamed ANSI logs split by step (SSE), artifacts, JUnit test reports, caches keyed with `hashFiles()` |
 | **Triggers** | Webhooks from GitHub, GitLab, Gitea and Bitbucket (signature-verified, branch/path/tag filters, `[skip ci]`), generic webhook, cron, SCM polling, upstream pipelines, manual, API tokens, re-run |
 | **Agents** | Built-in agent plus remote agents (`goose agent`) that connect outbound; label routing via `runs_on`, capacity, leases with auto-requeue |
-| **Security** | Users with viewer/developer/maintainer/admin roles, API tokens, AES-256-GCM secrets masked in logs (also base64 and per line), CSRF guard, audit log |
-| **Ops** | Dashboard, notifications (Slack/webhook/email on failure/fixed/…), status badges, Prometheus `/api/metrics`, retention pruning, `concurrency` and `cancel_previous` |
+| **Security** | Users with viewer/developer/maintainer/admin roles, API tokens, AES-256-GCM secrets or Vault / AWS Secrets Manager / GCP Secret Manager references, masked in logs (also base64 and per line), CSRF guard, audit log |
+| **Ops** | Dashboard, **commit statuses on PRs** (GitHub, GitLab, Gitea, Bitbucket; usable as a required check), notifications (Slack/webhook/email on failure/fixed/…), status badges, Prometheus `/api/metrics`, retention pruning, `concurrency` and `cancel_previous` |
 | **Plugins** | Built-ins (`checkout`, `docker-build`, `junit`, `upload-artifact`, `slack`, `http`, `ssh`, `terraform`, `ansible`, `sonarqube`, `trivy`), custom manifest plugins (script, image or Jenkins snippet), Jenkins plugins |
 
 ## Use cases
@@ -108,7 +108,7 @@ steps, but those steps see the controller's own workspace. Scripted (non-declara
 ```
 cmd/goose            single binary: server | agent | run | validate | import
 internal/pipeline    goose.yml model, validation, DAG, matrix, expressions, Jenkinsfile importer
-internal/engine      triggers, planning, scheduler, approvals, leases, notifications, cron/poll
+internal/engine      triggers, planning, scheduler, approvals, leases, notifications, commit statuses, cron/poll
 internal/runner      job execution: checkout, cache, shell/docker executors, plugins, artifacts, JUnit
 internal/jenkins     bridge client, managed controller, update-center catalogue
 internal/api         REST + SSE + webhooks + badges; serves the embedded UI
@@ -129,6 +129,8 @@ Data lives in `--data` (default `./goose-data`): `goose.db`, `master.key` (or se
 | `--builtin-capacity` | `4` | parallel jobs on the built-in agent (0 = off) |
 | `GOOSE_ADMIN_USER` / `GOOSE_ADMIN_PASSWORD` | | create an admin on first start |
 | `GOOSE_MASTER_KEY` | | secret encryption key (else `master.key` is generated) |
+| `VAULT_*`, `AWS_*`, `GOOGLE_*` | | credentials for external secret managers (see [docs/USAGE.md](docs/USAGE.md#external-secret-managers)) |
+| `GOOSE_SECRETS_CACHE_TTL` | `5m` | cache for externally fetched secret values |
 
 The full `goose.yml` reference is in the UI under **Docs** (also see `examples/goose.yml`).
 

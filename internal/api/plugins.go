@@ -34,8 +34,11 @@ func (s *Server) putSecret(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Name        string `json:"name"`
 		Value       string `json:"value"`
+		Provider    string `json:"provider"` // "" = encrypted locally; vault|aws|gcp = external reference
+		Ref         string `json:"ref"`
 		PipelineID  int64  `json:"pipeline_id"`
 		Description string `json:"description"`
+		SkipVerify  bool   `json:"skip_verify"` // save an external reference without fetching it
 	}
 	if err := decode(r, &in); err != nil {
 		s.fail(w, err)
@@ -45,31 +48,69 @@ func (s *Server) putSecret(w http.ResponseWriter, r *http.Request) {
 		httpError(w, 400, "secret names must look like ENV variables (letters, digits, underscore)")
 		return
 	}
-	enc := ""
-	if in.Value != "" {
-		var err error
-		if enc, err = s.E.Box.Seal(in.Value); err != nil {
-			s.fail(w, err)
+	existing, err := s.S.FindSecret(r.Context(), in.Name, in.PipelineID)
+	if err != nil && err != store.ErrNotFound {
+		s.fail(w, err)
+		return
+	}
+	found := err == nil
+	sec := &store.Secret{Name: in.Name, PipelineID: in.PipelineID, Description: in.Description, UpdatedBy: user(r).Username}
+	if in.Provider != "" {
+		in.Ref = strings.TrimSpace(in.Ref)
+		if s.E.Ext == nil || !s.E.Ext.Has(in.Provider) {
+			httpError(w, 400, "unknown secret provider "+in.Provider+" (use vault, aws or gcp)")
 			return
 		}
-	} else {
-		existing, _ := s.S.ListSecrets(r.Context(), in.PipelineID)
-		found := false
-		for _, x := range existing {
-			found = found || x.Name == in.Name
+		if in.Ref == "" {
+			httpError(w, 400, "a reference is required for an external secret")
+			return
 		}
-		if !found {
+		if in.Value != "" {
+			httpError(w, 400, "external secrets take a reference, not a value")
+			return
+		}
+		if !in.SkipVerify {
+			ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+			_, err := s.E.Ext.ResolveFresh(ctx, in.Provider, in.Ref)
+			cancel()
+			if err != nil {
+				httpError(w, 400, "could not read the secret: "+err.Error())
+				return
+			}
+		}
+		sec.Provider, sec.Ref = in.Provider, in.Ref
+	} else {
+		if in.Value == "" && (!found || existing.Provider != "") {
 			httpError(w, 400, "value is required for a new secret")
 			return
 		}
+		if in.Value != "" {
+			if sec.ValueEnc, err = s.E.Box.Seal(in.Value); err != nil {
+				s.fail(w, err)
+				return
+			}
+		}
 	}
-	sec := &store.Secret{Name: in.Name, PipelineID: in.PipelineID, ValueEnc: enc, Description: in.Description, UpdatedBy: user(r).Username}
 	if err := s.S.PutSecret(r.Context(), sec); err != nil {
 		s.fail(w, err)
 		return
 	}
-	s.S.Audit(r.Context(), user(r).Username, "secret.put", in.Name, scopeLabel(in.PipelineID))
+	detail := scopeLabel(in.PipelineID)
+	if sec.Provider != "" {
+		detail += ", " + sec.Provider + ":" + sec.Ref
+	}
+	s.S.Audit(r.Context(), user(r).Username, "secret.put", in.Name, detail)
 	writeJSON(w, 200, sec)
+}
+
+// secretProviders lists the external secret managers and whether the server
+// has credentials configured for them.
+func (s *Server) secretProviders(w http.ResponseWriter, r *http.Request) {
+	if s.E.Ext == nil {
+		writeJSON(w, 200, []any{})
+		return
+	}
+	writeJSON(w, 200, s.E.Ext.Providers())
 }
 
 func scopeLabel(id int64) string {

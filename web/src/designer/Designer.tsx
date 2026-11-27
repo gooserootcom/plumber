@@ -407,6 +407,7 @@ function StepPicker({ open, plugins, onClose, onPick }: { open: boolean; plugins
   }
   const items: { key: string; group: string; icon: string; label: string; desc: string; step: DStep }[] = [
     { key: 'shell', group: 'Basics', icon: 'code', label: 'Shell command', desc: 'Run any command or script', step: { run: '' } },
+    { key: 'parallel', group: 'Basics', icon: 'layers', label: 'Parallel group', desc: 'Run several commands at the same time in this job', step: { name: 'Checks', parallel: [{ run: 'npm run lint' }, { run: 'npm test' }] } },
     ...plugins.map((p) => ({ key: p.name, group: p.category || (p.kind === 'manifest' ? 'Custom' : 'Plugins'), icon: stepIcon({ uses: p.name }), label: p.name, desc: p.description, step: { uses: p.name, with: defaults(p) } })),
     ...jenkinsSteps.map((j) => ({ key: j.uses, group: 'Jenkins bridge', icon: 'link', label: j.label, desc: j.uses === 'jenkins' ? 'Any Pipeline snippet, e.g. recordIssues' : 'One plugin step; with: becomes named arguments', step: { uses: j.uses, with: { ...j.with } } })),
   ]

@@ -180,6 +180,7 @@ export function LogViewer({ job }: { job: Job }) {
                 <Icon name="chevron-right" sm className="g-chev" />
                 {s.step ? <StatusIcon status={s.step.status} size={18} /> : <span style={{ width: 18 }} />}
                 <span className="g-ellipsis">{s.title}</span>
+                {s.step?.group && <span className="g-log__group" title={`Ran in parallel in group “${s.step.group}”`}>∥ {s.step.group}</span>}
                 {s.step && s.step.status === 'failed' && s.step.exit_code > 0 && <span style={{ color: '#ff8f8f', fontSize: 12 }}>exit {s.step.exit_code}</span>}
                 <small>{dur}</small>
               </button>

@@ -84,6 +84,7 @@ func (s *Server) Handler() http.Handler {
 			r.Get("/pipelines/{id}/spec", s.pipelineSpec)
 			r.Get("/pipelines/{id}/runs", s.pipelineRuns)
 			r.Get("/pipelines/{id}/stats", s.pipelineStats)
+			r.Get("/pipelines/{id}/test-health", s.testHealth)
 			r.Post("/pipelines/{id}/favorite", s.favorite)
 			r.Post("/validate", s.validate)
 			r.Post("/import/jenkinsfile", s.importJenkinsfile)
@@ -99,6 +100,7 @@ func (s *Server) Handler() http.Handler {
 
 			r.Get("/plugins", s.listPlugins)
 			r.Get("/examples", s.listExamples)
+			r.Get("/docs", s.getDocs)
 			r.Get("/agents", s.listAgents)
 
 			r.Group(func(r chi.Router) {
@@ -114,7 +116,10 @@ func (s *Server) Handler() http.Handler {
 				r.Put("/pipelines/{id}", s.updatePipeline)
 				r.Delete("/pipelines/{id}", s.deletePipeline)
 				r.Post("/pipelines/{id}/webhook-secret", s.rotateWebhookSecret)
+				r.Post("/pipelines/{id}/quarantine", s.quarantineTest)
+				r.Delete("/pipelines/{id}/quarantine", s.releaseTest)
 				r.Get("/secrets", s.listSecrets)
+				r.Get("/secrets/providers", s.secretProviders)
 				r.Post("/secrets", s.putSecret)
 				r.Delete("/secrets/{id}", s.deleteSecret)
 				r.Post("/plugins", s.putPlugin)
@@ -135,6 +140,9 @@ func (s *Server) Handler() http.Handler {
 				r.Get("/settings", s.getSettings)
 				r.Put("/settings", s.putSettings)
 				r.Get("/audit", s.audit)
+				r.Get("/notifications", s.listNotifications)
+				r.Put("/notifications", s.putNotifications)
+				r.Post("/notifications/test", s.testNotification)
 				r.Put("/agents/{id}", s.updateAgent)
 				r.Delete("/agents/{id}", s.deleteAgent)
 				r.Post("/agents/token", s.rotateAgentToken)

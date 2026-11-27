@@ -7,11 +7,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"goosecicd/internal/pipeline"
@@ -31,15 +33,33 @@ type job struct {
 	r    *Runner
 	a    *Assignment
 	rep  Reporter
-	log  *logWriter
+	log  io.Writer  // where this step's output goes (the job log, or a buffer inside a parallel group)
+	lw   *logWriter // the job log itself
 	mask *secrets.Masker
 	exec Executor
 	wp   workPaths
 	env  map[string]string // accumulated env (pipeline+job+GOOSE_ENV exports)
 	ctx  *pipeline.Context
 
-	steps  []store.StepState
-	status string // success | failure | cancelled, for status functions
+	steps   []store.StepState
+	stepsMu *sync.Mutex // guards steps: parallel steps update their own entries concurrently
+	inGroup bool        // running as a child of a parallel group (output is buffered)
+	status  string      // success | failure | cancelled, for status functions
+}
+
+// setStep updates one step's state under the lock.
+func (j *job) setStep(i int, f func(*store.StepState)) {
+	j.stepsMu.Lock()
+	f(&j.steps[i])
+	j.stepsMu.Unlock()
+}
+
+// reportSteps sends a snapshot of all step states.
+func (j *job) reportSteps(ctx context.Context) {
+	j.stepsMu.Lock()
+	snap := append([]store.StepState(nil), j.steps...)
+	j.stepsMu.Unlock()
+	_ = j.rep.Steps(context.WithoutCancel(ctx), j.a.JobID, snap)
 }
 
 // Execute runs one assignment to completion and reports its result.
@@ -55,8 +75,9 @@ func (r *Runner) Execute(parent context.Context, a *Assignment, rep Reporter) {
 	if a.Jenkins != nil {
 		vals = append(vals, a.Jenkins.Token)
 	}
-	j := &job{r: r, a: a, rep: rep, mask: secrets.NewMasker(vals), status: "success"}
-	j.log = newLogWriter(ctx, rep, a.JobID, j.mask)
+	j := &job{r: r, a: a, rep: rep, mask: secrets.NewMasker(vals), status: "success", stepsMu: &sync.Mutex{}}
+	j.lw = newLogWriter(ctx, rep, a.JobID, j.mask)
+	j.log = j.lw
 
 	// Heartbeats keep the lease alive and pick up cancellation.
 	cancelled := make(chan struct{})
@@ -100,8 +121,8 @@ func (r *Runner) Execute(parent context.Context, a *Assignment, rep Reporter) {
 		}
 	}
 	j.markRemainingSteps(res.Status)
-	_ = rep.Steps(context.WithoutCancel(ctx), a.JobID, j.steps)
-	j.log.Close()
+	j.reportSteps(ctx)
+	j.lw.Close()
 	if !r.KeepWork && j.wp.root != "" {
 		_ = os.RemoveAll(j.wp.root)
 	}
@@ -122,9 +143,17 @@ func (j *job) run(ctx context.Context) Result {
 	}
 
 	j.buildContext()
+	// A parallel group contributes one entry per child step, tagged with the group.
 	j.steps = make([]store.StepState, 0, len(a.Job.Steps)+2)
-	for _, s := range a.Job.Steps {
-		j.steps = append(j.steps, store.StepState{Name: s.Label(), Status: store.StatusPending})
+	for gi, s := range a.Job.Steps {
+		if !s.IsGroup() {
+			j.steps = append(j.steps, store.StepState{Name: s.Label(), Status: store.StatusPending})
+			continue
+		}
+		group := firstNonEmpty(s.Name, fmt.Sprintf("parallel-%d", gi+1))
+		for _, c := range s.Parallel {
+			j.steps = append(j.steps, store.StepState{Name: c.Label(), Status: store.StatusPending, Group: group})
+		}
 	}
 
 	fmt.Fprintf(j.log, "\x1b[1;38;5;197m◆ Plumber\x1b[0m %s #%d · job \x1b[1m%s\x1b[0m · attempt %d · agent %s\n",
@@ -214,24 +243,58 @@ func (j *job) run(ctx context.Context) Result {
 
 	// Steps.
 	var firstErr string
-	for i := range a.Job.Steps {
-		st := a.Job.Steps[i]
+	i := 0 // index into j.steps (a group takes one entry per child)
+	for _, st := range a.Job.Steps {
 		if ctx.Err() != nil {
 			j.status = "cancelled"
 		}
+		if st.IsGroup() {
+			base := i
+			i += len(st.Parallel)
+			run, err := j.shouldRun(st)
+			if err != nil || !run {
+				for k := range st.Parallel {
+					j.setStep(base+k, func(s *store.StepState) { s.Status = store.StatusSkipped })
+				}
+				if err != nil {
+					j.status = "failure"
+					firstErr = fmt.Sprintf("step %q: %v", st.Label(), err)
+					fmt.Fprintf(j.log, "\x1b[31m✖ %s\x1b[0m\n", firstErr)
+				}
+				continue
+			}
+			ok, msg := j.runGroup(ctx, base, st)
+			if !ok {
+				if st.ContinueOnError {
+					fmt.Fprintf(j.log, "\x1b[33m! Parallel group failed but continue_on_error is set\x1b[0m\n")
+					continue
+				}
+				if ctx.Err() != nil {
+					j.status = "cancelled"
+				} else {
+					j.status = "failure"
+				}
+				if firstErr == "" {
+					firstErr = msg
+				}
+			}
+			continue
+		}
+		idx := i
+		i++
 		run, err := j.shouldRun(st)
 		if err != nil {
-			j.steps[i].Status = store.StatusFailed
+			j.setStep(idx, func(s *store.StepState) { s.Status = store.StatusFailed })
 			j.status = "failure"
 			firstErr = fmt.Sprintf("step %q: %v", st.Label(), err)
 			fmt.Fprintf(j.log, "\x1b[31m✖ %s\x1b[0m\n", firstErr)
 			continue
 		}
 		if !run {
-			j.steps[i].Status = store.StatusSkipped
+			j.setStep(idx, func(s *store.StepState) { s.Status = store.StatusSkipped })
 			continue
 		}
-		ok, msg := j.runStep(ctx, i, st)
+		ok, msg := j.runStep(ctx, idx, st)
 		if !ok {
 			if st.ContinueOnError {
 				fmt.Fprintf(j.log, "\x1b[33m! Step failed but continue_on_error is set\x1b[0m\n")
@@ -364,10 +427,18 @@ func (j *job) section(title string) {
 
 func (j *job) runStep(ctx context.Context, i int, st pipeline.Step) (bool, string) {
 	now := time.Now().UTC()
-	j.steps[i].LogOffset = j.log.Offset()
-	j.steps[i].Status = store.StatusRunning
-	j.steps[i].StartedAt = &now
-	_ = j.rep.Steps(context.WithoutCancel(ctx), j.a.JobID, j.steps)
+	var offset int64 = -1
+	if !j.inGroup { // inside a group the offset is set when the buffered output is written
+		offset = j.lw.Offset()
+	}
+	j.setStep(i, func(s *store.StepState) {
+		if offset >= 0 {
+			s.LogOffset = offset
+		}
+		s.Status = store.StatusRunning
+		s.StartedAt = &now
+	})
+	j.reportSteps(ctx)
 	j.section(st.Label())
 
 	attempts := st.Retry + 1
@@ -398,21 +469,20 @@ func (j *job) runStep(ctx context.Context, i int, st pipeline.Step) (bool, strin
 		}
 	}
 	end := time.Now().UTC()
-	j.steps[i].FinishedAt = &end
-	j.steps[i].ExitCode = code
+	status := store.StatusSuccess
 	switch {
 	case ok:
-		j.steps[i].Status = store.StatusSuccess
 	case ctx.Err() != nil:
-		j.steps[i].Status = store.StatusCancelled
+		status = store.StatusCancelled
 	default:
-		j.steps[i].Status = store.StatusFailed
+		status = store.StatusFailed
 		if msg == "" {
 			msg = fmt.Sprintf("step %q exited with code %d", st.Label(), code)
 		}
 		fmt.Fprintf(j.log, "\x1b[31m✖ %s\x1b[0m\n", msg)
 	}
-	_ = j.rep.Steps(context.WithoutCancel(ctx), j.a.JobID, j.steps)
+	j.setStep(i, func(s *store.StepState) { s.FinishedAt, s.ExitCode, s.Status = &end, code, status })
+	j.reportSteps(ctx)
 	return ok, msg
 }
 
@@ -504,6 +574,8 @@ func (j *job) execStep(ctx context.Context, i int, st pipeline.Step) (int, strin
 }
 
 func (j *job) markRemainingSteps(final string) {
+	j.stepsMu.Lock()
+	defer j.stepsMu.Unlock()
 	for i := range j.steps {
 		switch j.steps[i].Status {
 		case store.StatusPending:
@@ -572,17 +644,34 @@ func (j *job) publishTests(ctx context.Context, patterns []string) (failed int, 
 		}
 		all = append(all, cases...)
 	}
-	counts := map[string]int{}
-	for _, c := range all {
-		counts[c.Status]++
+	quarantined := map[string]bool{}
+	for _, k := range j.a.Quarantined {
+		quarantined[k] = true
 	}
-	fmt.Fprintf(j.log, "\x1b[1mTests:\x1b[0m %d passed, \x1b[31m%d failed\x1b[0m, %d skipped\n", counts["passed"], counts["failed"], counts["skipped"])
-	if len(all) > 0 {
-		if err := j.rep.Tests(ctx, j.a.JobID, all); err != nil {
-			return counts["failed"], err
+	counts := map[string]int{}
+	var ignored []string
+	for i := range all {
+		c := &all[i]
+		counts[c.Status]++
+		if quarantined[store.TestKey(c.Suite, c.Name)] {
+			c.Quarantined = true
+			if c.Status == "failed" {
+				counts["quarantined"]++
+				ignored = append(ignored, c.Name)
+			}
 		}
 	}
-	return counts["failed"], nil
+	fmt.Fprintf(j.log, "\x1b[1mTests:\x1b[0m %d passed, \x1b[31m%d failed\x1b[0m, %d skipped\n", counts["passed"], counts["failed"], counts["skipped"])
+	if len(ignored) > 0 {
+		fmt.Fprintf(j.log, "\x1b[33m! %d failure(s) ignored because the test is quarantined: %s\x1b[0m\n", len(ignored), strings.Join(ignored, ", "))
+	}
+	blocking := counts["failed"] - counts["quarantined"]
+	if len(all) > 0 {
+		if err := j.rep.Tests(ctx, j.a.JobID, all); err != nil {
+			return blocking, err
+		}
+	}
+	return blocking, nil
 }
 
 func readKV(path string) map[string]string {

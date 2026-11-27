@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { useLocation, useNavigate, useParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { api, type Pipeline, type Run, type Secret, type Stats } from '../api'
 import { PageHead, useCan, useLive } from '../App'
 import { useValidation } from '../components/Editor'
@@ -10,8 +10,38 @@ import { Alert, Badge, Button, Card, CodeBlock, Confirm, Copy, Crumbs, Empty, Fi
 import { RunRow } from './Runs'
 import { SecretsTable } from './Secrets'
 
-interface Detail { pipeline: Pipeline; favorite: boolean; last_run: Run | null; triggers: string[]; webhook_url: string; badge_url: string }
-type Tab = 'runs' | 'config' | 'triggers' | 'secrets' | 'settings'
+interface Schedule { schedule: string; timezone: string; branch?: string; params?: Record<string, string>; catch_up: boolean; next: string[] | null; last_run?: string; tracking_since?: string; error?: string }
+interface Detail { pipeline: Pipeline; favorite: boolean; last_run: Run | null; triggers: string[]; schedules?: Schedule[]; webhook_url: string; badge_url: string }
+
+function fmtWhen(iso: string, tz: string): string {
+  try {
+    return new Date(iso).toLocaleString(undefined, { timeZone: tz, weekday: 'short', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short' })
+  } catch { return new Date(iso).toLocaleString() }
+}
+
+function SchedulesCard({ items }: { items: Schedule[] }) {
+  return (
+    <Card title="Schedules" action={<Link className="g-link gr-caption" to="/docs/schedules">How schedules work</Link>}>
+      <div className="gr-stack" style={{ gap: 14 }}>
+        {items.map((s, i) => (
+          <div key={i} className="gr-stack" style={{ gap: 4 }}>
+            <div className="gr-row" style={{ gap: 8 }}>
+              <span className="gr-code">{s.schedule}</span>
+              <Badge tone="outline">{s.timezone}</Badge>
+              {s.branch && <Badge tone="outline">branch {s.branch}</Badge>}
+              {s.catch_up && <Badge tone="outline">catches up</Badge>}
+            </div>
+            {s.error ? <div className="gr-caption" style={{ color: 'var(--red, #c33)' }}>{s.error}</div> : (
+              <div className="gr-caption">Next: {(s.next || []).map((n) => fmtWhen(n, s.timezone)).join(' · ') || 'never'}</div>
+            )}
+            <div className="gr-caption">{s.last_run ? `Last fired: ${fmtWhen(s.last_run, s.timezone)}` : s.tracking_since ? `Not fired yet · missed runs are caught up from ${fmtWhen(s.tracking_since, s.timezone)}` : 'Not fired yet'}{s.params && Object.keys(s.params).length ? ` · params ${Object.entries(s.params).map(([k, v]) => `${k}=${v}`).join(', ')}` : ''}</div>
+          </div>
+        ))}
+      </div>
+    </Card>
+  )
+}
+type Tab = 'runs' | 'config' | 'triggers' | 'tests' | 'secrets' | 'settings'
 
 export default function PipelineDetail() {
   const { id } = useParams()
@@ -48,15 +78,83 @@ export default function PipelineDetail() {
         { id: 'runs', label: 'Runs', icon: 'list' },
         { id: 'config', label: 'Configuration', icon: 'code' },
         { id: 'triggers', label: 'Triggers & webhooks', icon: 'zap' },
+        { id: 'tests', label: 'Test health', icon: 'check' },
         ...(canEdit ? [{ id: 'secrets' as Tab, label: 'Secrets', icon: 'lock' }, { id: 'settings' as Tab, label: 'Settings', icon: 'settings' }] : []),
       ]} />
       {tab === 'runs' && <RunsTab p={p} />}
       {tab === 'config' && <ConfigTab p={p} onSaved={load} />}
       {tab === 'triggers' && <TriggersTab d={d} onChange={load} />}
+      {tab === 'tests' && <TestHealthTab p={p} />}
       {tab === 'secrets' && canEdit && <Card title="Pipeline secrets" action={<span className="gr-caption">Override global secrets with the same name</span>}><SecretsTable pipelineId={p.id} /></Card>}
       {tab === 'settings' && canEdit && <SettingsTab p={p} onSaved={load} />}
       <RunDialog pipeline={p} open={run} onClose={() => setRun(false)} />
     </>
+  )
+}
+
+interface FlakyTest { suite: string; name: string; runs: number; passed: number; failed: number; flips: number; same_commit: number; score: number; last_failed: string; last_run: number; last_run_id: number; last_message: string; quarantined: boolean }
+interface QuarantinedTest { suite: string; name: string; reason: string; created_by: string; created_at: string }
+interface TestHealth { window: number; analysed: number; flaky: FlakyTest[]; quarantined: QuarantinedTest[] }
+
+function TestHealthTab({ p }: { p: Pipeline }) {
+  const [h, setH] = useState<TestHealth | null>(null)
+  const [err, setErr] = useState('')
+  const [ask, setAsk] = useState<{ suite: string; name: string } | null>(null)
+  const [reason, setReason] = useState('')
+  const canEdit = useCan('maintainer')
+  const toast = useToast()
+  const load = useCallback(() => { api.get<TestHealth>(`/pipelines/${p.id}/test-health`).then(setH).catch((e) => setErr(String(e?.message || e))) }, [p.id])
+  useEffect(load, [load])
+  if (err) return <Alert tone="danger" title="Could not load test health">{err}</Alert>
+  if (!h) return <Loading />
+  const release = async (suite: string, name: string) => {
+    await api.del(`/pipelines/${p.id}/quarantine?suite=${encodeURIComponent(suite)}&name=${encodeURIComponent(name)}`)
+    toast(`${name} released from quarantine`); load()
+  }
+  const why = (f: FlakyTest) => [f.same_commit ? `passed and failed on the same commit ${f.same_commit === 1 ? 'once' : f.same_commit + ' times'}` : '', f.flips ? `${f.flips} pass/fail flips` : ''].filter(Boolean).join(' · ')
+  return (
+    <div className="gr-stack" style={{ gap: 20 }}>
+      <Card title={`Flaky tests${h.flaky.length ? ` (${h.flaky.length})` : ''}`} action={<span className="gr-caption">Last {h.analysed} of up to {h.window} runs · <Link className="g-link" to="/docs/test-reports#flaky-tests">How detection works</Link></span>}>
+        {!h.flaky.length ? <Empty title="No flaky tests found" art={false}>{h.analysed ? 'No test both passed and failed in the recent runs.' : <>No test results yet. Publish JUnit reports with <span className="gr-code">tests:</span> on a job.</>}</Empty> : (
+          <div className="gr-tablewrap"><table className="gr-table"><thead><tr><th>Test</th><th>Why it looks flaky</th><th style={{ textAlign: 'right' }}>Failed</th><th>Last failure</th><th /></tr></thead><tbody>
+            {h.flaky.map((f) => (
+              <tr key={f.suite + f.name}>
+                <td><div className="is-strong">{f.name}</div><div className="gr-caption">{f.suite}</div></td>
+                <td className="gr-muted">{why(f)}</td>
+                <td style={{ textAlign: 'right' }} className="mono">{f.failed}/{f.runs}</td>
+                <td><Link className="g-link" to={`/runs/${f.last_run_id}?tab=tests`}>#{f.last_run}</Link>{f.last_message && <div className="gr-caption g-ellipsis" style={{ maxWidth: 280 }} title={f.last_message}>{f.last_message}</div>}</td>
+                <td style={{ textAlign: 'right' }}>{f.quarantined ? <Badge tone="outline">Quarantined</Badge>
+                  : canEdit && <Button size="sm" pill variant="soft" icon="lock" onClick={() => { setReason(''); setAsk({ suite: f.suite, name: f.name }) }}>Quarantine</Button>}</td>
+              </tr>
+            ))}
+          </tbody></table></div>
+        )}
+      </Card>
+      <Card title={`Quarantined (${h.quarantined.length})`} action={<span className="gr-caption">These tests still run, but their failures don't fail the job</span>}>
+        {!h.quarantined.length ? <p className="gr-muted" style={{ margin: 0 }}>Nothing is quarantined.</p> : (
+          <div className="gr-tablewrap"><table className="gr-table"><thead><tr><th>Test</th><th>Reason</th><th>By</th><th /></tr></thead><tbody>
+            {h.quarantined.map((q) => (
+              <tr key={q.suite + q.name}>
+                <td><div className="is-strong">{q.name}</div><div className="gr-caption">{q.suite}</div></td>
+                <td className="gr-muted">{q.reason || '—'}</td>
+                <td className="gr-muted">{q.created_by} · {new Date(q.created_at).toLocaleDateString()}</td>
+                <td style={{ textAlign: 'right' }}>{canEdit && <Button size="sm" pill variant="ghost" onClick={() => release(q.suite, q.name)}>Release</Button>}</td>
+              </tr>
+            ))}
+          </tbody></table></div>
+        )}
+      </Card>
+      <Confirm open={!!ask} title={`Quarantine ${ask?.name}?`} confirm="Quarantine" onClose={() => setAsk(null)}
+        message={<div className="gr-stack" style={{ gap: 10 }}>
+          <span>The test keeps running and reporting, but its failures stop failing jobs of {p.name}. Release it once it's fixed.</span>
+          <Field label="Reason (optional)"><Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Times out on slow agents, see ticket" /></Field>
+        </div>}
+        onConfirm={async () => {
+          if (!ask) return
+          await api.post(`/pipelines/${p.id}/quarantine`, { ...ask, reason })
+          toast(`${ask.name} quarantined`); setAsk(null); load()
+        }} />
+    </div>
   )
 }
 
@@ -168,6 +266,7 @@ function TriggersTab({ d, onChange }: { d: Detail; onChange: () => void }) {
             ))}</div>
           )}
         </Card>
+        {!!d.schedules?.length && <SchedulesCard items={d.schedules} />}
         <Card title="Webhook" action={canEdit && <Button variant="soft" size="sm" pill icon="refresh" onClick={async () => {
           const r = await api.post<{ webhook_secret: string }>(`/pipelines/${p.id}/webhook-secret`)
           setSecret(r.webhook_secret); toast('Webhook secret rotated'); onChange()

@@ -82,7 +82,7 @@ export default function App() {
                 <Route path="/plugins/*" element={<Plugins />} />
                 <Route path="/settings/*" element={<Settings />} />
                 <Route path="/profile" element={<Profile />} />
-                <Route path="/docs" element={<Docs />} />
+                <Route path="/docs/*" element={<Docs />} />
                 <Route path="/appearance" element={<Appearance />} />
                 <Route path="*" element={<Navigate to="/" replace />} />
               </Routes>

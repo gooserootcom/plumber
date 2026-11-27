@@ -30,6 +30,8 @@ type Assignment struct {
 	Plugins   map[string]string    `json:"plugins"` // name -> manifest YAML
 	Jenkins   *jenkins.Config      `json:"jenkins,omitempty"`
 	ServerURL string               `json:"server_url"`
+	// Quarantined lists tests ("suite::name") whose failures must not fail the job.
+	Quarantined []string `json:"quarantined,omitempty"`
 }
 
 // Repo identifies the source to check out.

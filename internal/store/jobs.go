@@ -13,7 +13,8 @@ type StepState struct {
 	ExitCode   int        `json:"exit_code"`
 	StartedAt  *time.Time `json:"started_at,omitempty"`
 	FinishedAt *time.Time `json:"finished_at,omitempty"`
-	LogOffset  int64      `json:"log_offset"` // byte offset in the job log where this step begins
+	LogOffset  int64      `json:"log_offset"`      // byte offset in the job log where this step begins
+	Group      string     `json:"group,omitempty"` // parallel group the step belongs to ("" = runs on its own)
 }
 
 // Job is one scheduled unit (a pipeline job, or one matrix combination of it).
@@ -128,11 +129,23 @@ func (s *Store) queryJobs(ctx context.Context, q string, args ...any) ([]*Job, e
 func (s *Store) SetJobStatus(ctx context.Context, id int64, status, errMsg string) error {
 	t := now()
 	_, err := s.DB.ExecContext(ctx, `UPDATE jobs SET status=?, error=?,
-		started_at=CASE WHEN ?='running' THEN ? ELSE started_at END,
+		started_at=CASE WHEN ? IN ('running','waiting') THEN ? ELSE started_at END,
 		finished_at=CASE WHEN ? IN ('success','failed','cancelled','skipped') THEN ? ELSE finished_at END,
 		lease_expires=CASE WHEN ? IN ('success','failed','cancelled','skipped','queued') THEN NULL ELSE lease_expires END
 		WHERE id=?`, status, errMsg, status, t, status, t, status, id)
 	return err
+}
+
+// ExpireApproval fails a job still waiting at its approval gate. It reports
+// false when someone approved or rejected it first.
+func (s *Store) ExpireApproval(ctx context.Context, id int64, errMsg string) (bool, error) {
+	t := now()
+	res, err := s.DB.ExecContext(ctx, `UPDATE jobs SET status='failed', error=?, finished_at=? WHERE id=? AND status='waiting'`, errMsg, t, id)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n == 1, nil
 }
 
 // CompareAndSetJobStatus updates status only if it currently equals from.
@@ -270,6 +283,8 @@ type TestCase struct {
 	Status     string `json:"status"` // passed | failed | skipped
 	DurationMS int64  `json:"duration_ms"`
 	Message    string `json:"message"`
+	// Quarantined: the test is quarantined for its pipeline, so a failure didn't fail the job.
+	Quarantined bool `json:"quarantined"`
 }
 
 // AddTestCases stores parsed test results.
@@ -280,8 +295,8 @@ func (s *Store) AddTestCases(ctx context.Context, cases []TestCase) error {
 	}
 	defer tx.Rollback()
 	for _, c := range cases {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO test_results(run_id,job_id,suite,name,status,duration_ms,message) VALUES(?,?,?,?,?,?,?)`,
-			c.RunID, c.JobID, c.Suite, c.Name, c.Status, c.DurationMS, c.Message); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO test_results(run_id,job_id,suite,name,status,duration_ms,message,quarantined) VALUES(?,?,?,?,?,?,?,?)`,
+			c.RunID, c.JobID, c.Suite, c.Name, c.Status, c.DurationMS, c.Message, c.Quarantined); err != nil {
 			return err
 		}
 	}
@@ -290,7 +305,7 @@ func (s *Store) AddTestCases(ctx context.Context, cases []TestCase) error {
 
 // RunTests returns a run's test cases (failures first).
 func (s *Store) RunTests(ctx context.Context, runID int64) ([]TestCase, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT id,run_id,job_id,suite,name,status,duration_ms,message FROM test_results WHERE run_id=?
+	rows, err := s.DB.QueryContext(ctx, `SELECT id,run_id,job_id,suite,name,status,duration_ms,message,quarantined FROM test_results WHERE run_id=?
 		ORDER BY CASE status WHEN 'failed' THEN 0 WHEN 'skipped' THEN 2 ELSE 1 END, suite, name`, runID)
 	if err != nil {
 		return nil, err
@@ -299,7 +314,7 @@ func (s *Store) RunTests(ctx context.Context, runID int64) ([]TestCase, error) {
 	var out []TestCase
 	for rows.Next() {
 		var c TestCase
-		if err := rows.Scan(&c.ID, &c.RunID, &c.JobID, &c.Suite, &c.Name, &c.Status, &c.DurationMS, &c.Message); err != nil {
+		if err := rows.Scan(&c.ID, &c.RunID, &c.JobID, &c.Suite, &c.Name, &c.Status, &c.DurationMS, &c.Message, &c.Quarantined); err != nil {
 			return nil, err
 		}
 		out = append(out, c)

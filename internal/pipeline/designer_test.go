@@ -70,3 +70,49 @@ func TestRenderMultilineAndOptions(t *testing.T) {
 		t.Fatalf("%v\n%s", err, out)
 	}
 }
+
+func TestDesignerCommitStatusRoundTrip(t *testing.T) {
+	for _, in := range []string{
+		"commit_status: false\njobs:\n  a:\n    steps: [echo]\n",
+		"commit_status:\n  context: ci/x\n  provider: gitea\njobs:\n  a:\n    steps: [echo]\n",
+	} {
+		s, order, _, err := Decode([]byte(in))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := Render(s, order)
+		if err != nil {
+			t.Fatal(err)
+		}
+		again, err := Parse([]byte(out))
+		if err != nil {
+			t.Fatalf("re-parse:\n%s\n%v", out, err)
+		}
+		if *again.CommitStatus != *s.CommitStatus {
+			t.Errorf("round trip changed commit_status: %+v -> %+v\n%s", s.CommitStatus, again.CommitStatus, out)
+		}
+	}
+}
+
+func TestDesignerParallelRoundTrip(t *testing.T) {
+	src := "jobs:\n  a:\n    steps:\n      - npm ci\n      - name: Checks\n        fail_fast: true\n        parallel:\n          - npm run lint\n          - { name: unit, run: npm test }\n"
+	s, order, problems, err := Decode([]byte(src))
+	if err != nil || len(problems) > 0 {
+		t.Fatal(err, problems)
+	}
+	out, err := Render(s, order)
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := Parse([]byte(out))
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	g := back.Jobs["a"].Steps[1]
+	if !g.FailFast || len(g.Parallel) != 2 || g.Parallel[0].Run != "npm run lint" || g.Parallel[1].Name != "unit" {
+		t.Fatalf("round trip lost the group:\n%s", out)
+	}
+	if !strings.Contains(out, "- npm run lint") {
+		t.Errorf("plain child should render as a bare string:\n%s", out)
+	}
+}

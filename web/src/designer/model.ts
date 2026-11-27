@@ -6,8 +6,11 @@ export interface DRefFilter { branches?: string[]; paths?: string[] }
 export interface DUpstream { name: string; status?: string[] }
 export interface DTriggers {
   push?: DRefFilter; pull_request?: DRefFilter; tag?: DRefFilter
-  cron?: string[]; poll?: string; manual?: boolean; pipeline?: DUpstream[]
+  cron?: DCron[]; timezone?: string; poll?: string; manual?: boolean; pipeline?: DUpstream[]
 }
+// A cron entry is a bare expression or a mapping with options (see docs: Schedules).
+export type DCron = string | { schedule: string; timezone?: string; branch?: string; params?: Record<string, string>; catch_up?: boolean }
+export const cronExpr = (c: DCron): string => (typeof c === 'string' ? c : c.schedule)
 export interface DParam { name: string; type: string; default?: string; options?: string[]; description?: string; required?: boolean }
 export interface DDefaults { image?: string; runs_on?: string[]; timeout?: string; retry?: number; shell?: string }
 export interface DService { image: string; alias?: string; env?: Record<string, string> }
@@ -16,6 +19,7 @@ export interface DCache { key: string; paths: string[] }
 export interface DStep {
   name?: string; run?: string; uses?: string; with?: Record<string, unknown>; env?: Record<string, string>
   if?: string; continue_on_error?: boolean; retry?: number; timeout?: string; workdir?: string
+  parallel?: DStep[]; fail_fast?: boolean
 }
 export interface DJob {
   name?: string; stage?: string; needs?: string[]; if?: string; image?: string; runs_on?: string[]
@@ -24,9 +28,10 @@ export interface DJob {
   checkout?: boolean; allow_failure?: boolean; shell?: string; workdir?: string
 }
 export interface DNotify { slack?: string; webhook?: string; email?: string[]; on?: string[] }
+export interface DCommitStatus { disabled?: boolean; context?: string; token?: string; provider?: string; api_url?: string }
 export interface DSpec {
   name?: string; on: DTriggers; params?: DParam[]; env?: Record<string, string>; defaults: DDefaults
-  jobs: Record<string, DJob>; notify?: DNotify[]; concurrency?: number; cancel_previous?: boolean
+  jobs: Record<string, DJob>; notify?: DNotify[]; commit_status?: DCommitStatus; concurrency?: number; cancel_previous?: boolean
 }
 
 export interface Design { spec: DSpec; order: string[] }
@@ -105,11 +110,13 @@ export function removeJob(d: Design, id: string): Design {
 export function stepLabel(s: DStep): string {
   if (s.name) return s.name
   if (s.uses) return s.uses
+  if (s.parallel?.length) return `Parallel: ${s.parallel.map(stepLabel).join(', ')}`.slice(0, 60)
   const line = (s.run || '').trim().split('\n')[0]
   return line.length > 48 ? line.slice(0, 45) + '…' : line || 'Empty step'
 }
 
 export function stepIcon(s: DStep): string {
+  if (s.parallel?.length) return 'layers'
   if (!s.uses) return 'code'
   if (s.uses.startsWith('jenkins')) return 'link'
   return ({ checkout: 'download', 'docker-build': 'box', junit: 'list', 'upload-artifact': 'upload', slack: 'chat', http: 'globe', ssh: 'monitor', terraform: 'layers', ansible: 'workflow', sonarqube: 'chart', trivy: 'lock' } as Record<string, string>)[s.uses] || 'layers'

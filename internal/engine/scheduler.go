@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"goosecicd/internal/logs"
-	"goosecicd/internal/notify"
 	"goosecicd/internal/pipeline"
 	"goosecicd/internal/store"
 )
@@ -79,6 +78,10 @@ func (e *Engine) evaluateRun(ctx context.Context, r *store.Run) (queued bool, er
 	}
 	changed := false
 	for _, j := range jobs {
+		if j.Status == store.StatusWaiting && e.expireApproval(ctx, j) {
+			changed = true
+			continue
+		}
 		if j.Status != store.StatusPending {
 			continue
 		}
@@ -199,8 +202,17 @@ func (e *Engine) updateRunStatus(ctx context.Context, r *store.Run, jobs []*stor
 		return err
 	}
 	e.Logs.Publish(logs.Event{Type: "run", RunID: r.ID, Data: status})
-	if store.Terminal(status) {
+	e.reportStatus(r.ID)
+	switch {
+	case store.Terminal(status):
 		go e.finished(context.WithoutCancel(ctx), r.ID)
+	case status == store.StatusWaiting:
+		if r.Status == store.StatusQueued || r.Status == store.StatusPending {
+			go e.dispatch(context.WithoutCancel(ctx), r.ID, evStarted)
+		}
+		go e.dispatch(context.WithoutCancel(ctx), r.ID, evWaiting)
+	case status == store.StatusRunning && (r.Status == store.StatusQueued || r.Status == store.StatusPending):
+		go e.dispatch(context.WithoutCancel(ctx), r.ID, evStarted)
 	}
 	return nil
 }
@@ -230,6 +242,7 @@ func (e *Engine) CancelRun(ctx context.Context, runID int64, actor string) error
 		return err
 	}
 	e.Logs.Publish(logs.Event{Type: "run", RunID: runID})
+	e.reportStatus(runID)
 	go e.finished(context.WithoutCancel(ctx), runID)
 	return nil
 }
@@ -291,46 +304,27 @@ func (e *Engine) finished(ctx context.Context, runID int64) {
 		return
 	}
 	e.upstreamFinished(ctx, r)
-	spec, err := pipeline.Parse([]byte(r.Config))
-	if err != nil || len(spec.Notify) == 0 {
-		return
+	e.dispatch(ctx, runID, evFinished)
+}
+
+// expireApproval rejects a gate that has waited longer than approval.timeout.
+func (e *Engine) expireApproval(ctx context.Context, j *store.Job) bool {
+	var spec pipeline.Job
+	if jsonUnmarshal(j.Spec, &spec) != nil || spec.Approval == nil || spec.Approval.Timeout <= 0 || !j.StartedAt.Valid {
+		return false
 	}
-	prev := ""
-	if older, err := e.Store.ListRuns(ctx, store.RunFilter{PipelineID: r.PipelineID, BeforeID: r.ID, Status: []string{store.StatusSuccess, store.StatusFailed}, Limit: 1}); err == nil && len(older) > 0 {
-		prev = older[0].Status
+	limit := spec.Approval.Timeout.D()
+	if time.Since(j.StartedAt.Time) < limit {
+		return false
 	}
-	var dur time.Duration
-	if r.StartedAt.Valid && r.FinishedAt.Valid {
-		dur = r.FinishedAt.Time.Sub(r.StartedAt.Time)
+	msg := fmt.Sprintf("approval timed out after %s", spec.Approval.Timeout)
+	ok, err := e.Store.ExpireApproval(ctx, j.ID, msg)
+	if err != nil || !ok {
+		return false
 	}
-	msg := notify.Message{Pipeline: r.PipelineName, Number: r.Number, Status: r.Status, Previous: prev, Branch: r.Branch,
-		Commit: r.CommitSHA, Message: r.CommitMessage, Trigger: r.Trigger, Actor: r.Actor, Duration: dur, Error: r.Error,
-		URL: fmt.Sprintf("%s/runs/%d", e.ServerURL(), r.ID)}
-	sec, _ := e.Secrets(ctx, r.PipelineID)
-	ectx := &pipeline.Context{Vars: map[string]any{"secrets": sec, "params": r.Params, "branch": r.Branch}}
-	for _, n := range spec.Notify {
-		if !notify.ShouldSend(n.On, r.Status, prev) {
-			continue
-		}
-		var err error
-		switch {
-		case n.Slack != "":
-			url, _ := pipeline.Interpolate(n.Slack, ectx)
-			err = notify.Slack(ctx, url, msg)
-		case n.Webhook != "":
-			url, _ := pipeline.Interpolate(n.Webhook, ectx)
-			err = notify.Webhook(ctx, url, msg)
-		case len(n.Email) > 0:
-			s, _ := e.Store.Settings(ctx, "smtp.")
-			pass := s["smtp.password"]
-			if pass != "" {
-				pass, _ = e.Box.Open(pass)
-			}
-			err = notify.Email(notify.SMTP{Host: s["smtp.host"], Port: s["smtp.port"], User: s["smtp.user"], Password: pass, From: s["smtp.from"]}, n.Email, msg)
-		}
-		if err != nil {
-			e.Log.Warn("notification failed", "run", r.ID, "err", err)
-			e.Store.Audit(ctx, "system", "notify.failed", fmt.Sprintf("%s #%d", r.PipelineName, r.Number), err.Error())
-		}
-	}
+	e.Logs.Append(j.ID, []byte("\x1b[31m✖ "+msg+" with no decision\x1b[0m\n"))
+	e.Store.Audit(ctx, "system", "job.approval_expired", fmt.Sprint(j.ID), msg)
+	e.Logs.Close(j.ID)
+	e.Logs.Publish(logs.Event{Type: "job", RunID: j.RunID, JobID: j.ID})
+	return true
 }

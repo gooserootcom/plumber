@@ -87,6 +87,7 @@ func (s *Server) getPipeline(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{
 		"pipeline": p, "favorite": favs[p.ID], "last_run": last[p.ID], "triggers": triggerList(s.E.Spec(p.ID)),
+		"schedules": s.E.Schedules(r.Context(), p.ID),
 		"webhook_url": fmt.Sprintf("%s/hooks/%d", s.E.ServerURL(), p.ID),
 		"badge_url":   fmt.Sprintf("%s/badge/%s.svg", s.E.ServerURL(), p.Name),
 	})

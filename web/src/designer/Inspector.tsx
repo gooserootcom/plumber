@@ -4,8 +4,8 @@ import type { PluginInfo } from '../api'
 import { Badge, Button, Field, Icon, IconButton, Input, Select, Switch, Tabs, cx } from '../ui'
 import { ChoiceOrCustom, Code, KVEditor, ListInput, NumberInput, Section, TextInput } from './fields'
 import {
-  canNeed, conditionPresets, cronPresets, imageSuggestions, stepIcon, stepLabel, validId,
-  type DJob, type DNotify, type DParam, type DRefFilter, type DSpec, type DStep, type Design,
+  canNeed, conditionPresets, cronExpr, cronPresets, imageSuggestions, stepIcon, stepLabel, validId,
+  type DCommitStatus, type DJob, type DNotify, type DParam, type DRefFilter, type DSpec, type DStep, type Design,
 } from './model'
 
 // ---------------- pipeline ----------------
@@ -47,7 +47,12 @@ export function PipelinePanel({ spec, onChange }: { spec: DSpec; onChange: (s: D
           <KVEditor value={spec.env} onChange={(v) => set('env', v)} />
         </Field>
       )}
-      {tab === 'notify' && <NotifyForm list={spec.notify || []} onChange={(n) => set('notify', n.length ? n : undefined)} />}
+      {tab === 'notify' && (
+        <div className="gr-stack" style={{ gap: 14 }}>
+          <CommitStatusForm value={spec.commit_status} onChange={(c) => set('commit_status', c)} />
+          <NotifyForm list={spec.notify || []} onChange={(n) => set('notify', n.length ? n : undefined)} />
+        </div>
+      )}
     </div>
   )
 }
@@ -80,8 +85,8 @@ function TriggersForm({ spec, onChange }: { spec: DSpec; onChange: (s: DSpec) =>
       <div className={cx('g-dz-trigger', !!on.cron?.length && 'is-on')}>
         <b>Schedule</b><span className="gr-caption" style={{ display: 'block' }}>Cron expressions (minute hour day month weekday)</span>
         <div className="g-labels" style={{ margin: '10px 0' }}>
-          {(on.cron || []).map((c) => <span key={c} className="g-dz-chip mono">{cronPresets.find((p) => p.value === c)?.label || c}
-            <button type="button" aria-label="Remove" onClick={() => set('cron', (on.cron || []).filter((x) => x !== c))}><Icon name="x" sm /></button></span>)}
+          {(on.cron || []).map((c, ci) => <span key={ci} className="g-dz-chip mono">{cronPresets.find((p) => p.value === cronExpr(c))?.label || cronExpr(c)}{typeof c !== 'string' && c.timezone ? ` (${c.timezone})` : ''}
+            <button type="button" aria-label="Remove" onClick={() => set('cron', (on.cron || []).filter((_, k) => k !== ci))}><Icon name="x" sm /></button></span>)}
         </div>
         <div className="g-dz-kv" style={{ gridTemplateColumns: '1fr auto' }}>
           <select className="gr-select" value={cron} onChange={(e) => setCron(e.target.value)}>
@@ -89,9 +94,10 @@ function TriggersForm({ spec, onChange }: { spec: DSpec; onChange: (s: DSpec) =>
             {cronPresets.map((p) => <option key={p.value} value={p.value}>{p.label} ({p.value})</option>)}
             <option value="custom">Custom cron…</option>
           </select>
-          <Button size="sm" pill icon="plus" disabled={!cron || cron === 'custom'} onClick={() => { set('cron', [...new Set([...(on.cron || []), cron])]); setCron('') }}>Add</Button>
+          <Button size="sm" pill icon="plus" disabled={!cron || cron === 'custom'} onClick={() => { set('cron', [...(on.cron || []).filter((x) => cronExpr(x) !== cron), cron]); setCron('') }}>Add</Button>
         </div>
-        {cron === 'custom' && <div style={{ marginTop: 8 }}><ListInput mono value={[]} onChange={(v) => { if (v) set('cron', [...new Set([...(on.cron || []), ...v])]); setCron('') }} placeholder="*/15 * * * * then Enter" /></div>}
+        {cron === 'custom' && <div style={{ marginTop: 8 }}><ListInput mono value={[]} onChange={(v) => { if (v) set('cron', [...(on.cron || []).filter((x) => !v.includes(cronExpr(x))), ...v]); setCron('') }} placeholder="*/15 * * * * then Enter" /></div>}
+        {!!on.cron?.length && <div style={{ marginTop: 10 }}><Field label="Timezone" help="IANA name such as Europe/Berlin. Empty = the server's timezone."><TextInput className="mono" value={on.timezone} onChange={(v) => set('timezone', v)} placeholder={Intl.DateTimeFormat().resolvedOptions().timeZone} /></Field></div>}
       </div>
       <div className={cx('g-dz-trigger', !!on.poll && 'is-on')}>
         <Switch checked={!!on.poll} onChange={(v) => set('poll', v ? '5m' : undefined)} label={<span><b>Poll the repository</b><span className="gr-caption" style={{ display: 'block' }}>For repositories that can't send webhooks</span></span>} />
@@ -145,6 +151,40 @@ function ParamsForm({ params, onChange }: { params: DParam[]; onChange: (p: DPar
         </div>
       ))}
       <button type="button" className="g-dz-add" onClick={() => onChange([...params, { name: `param${params.length + 1}`, type: 'string' }])}><Icon name="plus" sm /> Add parameter</button>
+    </div>
+  )
+}
+
+const statusProviders = [
+  { value: '', label: 'Detect from repository URL' }, { value: 'github', label: 'GitHub' }, { value: 'gitlab', label: 'GitLab' },
+  { value: 'gitea', label: 'Gitea / Forgejo' }, { value: 'bitbucket', label: 'Bitbucket Cloud' },
+]
+
+function CommitStatusForm({ value, onChange }: { value?: DCommitStatus; onChange: (c: DCommitStatus | undefined) => void }) {
+  const c = value || {}
+  const upd = (k: keyof DCommitStatus, v?: string) => {
+    const n: DCommitStatus = { ...c, [k]: v || undefined }
+    onChange(Object.values(n).some((x) => x !== undefined && x !== false) ? n : undefined)
+  }
+  return (
+    <div className="gr-stack" style={{ gap: 10 }}>
+      <div className="gr-overline">Git commit status</div>
+      <Switch checked={!c.disabled} onChange={(on) => onChange(on ? undefined : { disabled: true })}
+        label="Report run status on commits and pull requests" />
+      {!c.disabled && (
+        <>
+          <Field label="Check name" help="Shown on the pull request; use it as a required check. Default: plumber/<pipeline>">
+            <TextInput value={c.context} onChange={(v) => upd('context', v)} placeholder="plumber/<pipeline>" />
+          </Field>
+          <Field label="API token" help={<>Defaults to the pipeline's git credential. Needs commit status write access.</>}>
+            <TextInput value={c.token} onChange={(v) => upd('token', v)} placeholder="${{ secrets.GITHUB_TOKEN }}" />
+          </Field>
+          <div className="g-dz-row2">
+            <Field label="Git host"><Select value={c.provider || ''} onChange={(e) => upd('provider', e.target.value)} options={statusProviders} /></Field>
+            <Field label="API URL" help="Self-hosted only"><TextInput value={c.api_url} onChange={(v) => upd('api_url', v)} placeholder="https://git.example.com/api/v4" /></Field>
+          </div>
+        </>
+      )}
     </div>
   )
 }
@@ -359,6 +399,55 @@ export function StepPanel({ step, plugins, onChange, onDelete, onBack, index, co
   }
   const declared = new Set(info?.inputs.map((i) => i.name) || [])
   const extra = Object.fromEntries(Object.entries(w).filter(([k]) => !declared.has(k)).map(([k, v]) => [k, show(v)]))
+  const head = (
+    <div className="gr-row">
+      <Button variant="ghost" size="sm" pill icon="chevron-left" onClick={onBack}>Back to job</Button>
+      <span className="gr-spacer" />
+      <span className="gr-caption">Step {index + 1} of {count}</span>
+      <IconButton icon="arrow-up" label="Move up" size="sm" disabled={index === 0} onClick={() => onMove(index - 1)} />
+      <IconButton icon="chevron-down" label="Move down" size="sm" disabled={index === count - 1} onClick={() => onMove(index + 1)} />
+    </div>
+  )
+
+  if (step.parallel) {
+    const kids = step.parallel
+    const setKid = (k: number, c: DStep) => set('parallel', kids.map((x, i) => (i === k ? c : x)))
+    return (
+      <div className="gr-stack" style={{ gap: 12 }}>
+        {head}
+        <div className="g-dz-stephead">
+          <span className="gr-well gr-well--sm"><Icon name="layers" sm /></span>
+          <div className="g-grow"><b>Parallel group</b><div className="gr-caption">These steps start together in the same workspace; the next step waits for all of them.</div></div>
+        </div>
+        <Field label="Group name" help="Shown in the run log next to each step"><TextInput value={step.name} onChange={(v) => set('name', v)} placeholder="Checks" /></Field>
+        <Field label="Steps in this group" help="Plugin steps and per-step retries can be set in the YAML editor.">
+          <div className="gr-stack" style={{ gap: 10 }}>
+            {kids.map((c, k) => (
+              <div key={k} className="gr-stack" style={{ gap: 6 }}>
+                <div className="gr-row" style={{ gap: 6 }}>
+                  <TextInput value={c.name} onChange={(v) => setKid(k, { ...c, name: v })} placeholder={stepLabel({ ...c, name: undefined })} />
+                  <IconButton icon="trash" label="Remove from group" size="sm" disabled={kids.length <= 1} onClick={() => set('parallel', kids.filter((_, i) => i !== k))} />
+                </div>
+                {c.uses ? <div className="gr-caption">Plugin <span className="gr-code">{c.uses}</span>, edit its inputs in the YAML editor.</div>
+                  : <Code value={c.run || ''} onChange={(v) => setKid(k, { ...c, run: v })} placeholder="npm test" />}
+              </div>
+            ))}
+            <button type="button" className="g-dz-add" onClick={() => set('parallel', [...kids, { run: '' }])}><Icon name="plus" sm /> Add a parallel step</button>
+          </div>
+        </Field>
+        <Switch checked={!!step.fail_fast} onChange={(v) => set('fail_fast', v || undefined)} label="Stop the other steps as soon as one fails" />
+        <Section title="Conditions & errors" icon="filter" badge={(step.if || step.continue_on_error) ? <Badge tone="outline">set</Badge> : undefined}>
+          <Field label="Run when"><ChoiceOrCustom value={step.if} onChange={(v) => set('if', v)} presets={conditionPresets} customPlaceholder="matrix.node == '20'" /></Field>
+          <Switch checked={!!step.continue_on_error} onChange={(v) => set('continue_on_error', v || undefined)} label="Continue the job if the group fails" />
+          <Field label="Working directory" help="Applies to every step in the group"><TextInput className="mono" value={step.workdir} onChange={(v) => set('workdir', v)} placeholder="." /></Field>
+        </Section>
+        <Section title="Environment" icon="settings" badge={step.env && <Badge tone="outline">{Object.keys(step.env).length}</Badge>}>
+          <KVEditor value={step.env} onChange={(v) => set('env', v)} />
+        </Section>
+        <div className="gr-row"><span className="gr-spacer" /><Button variant="danger" size="sm" pill icon="trash" onClick={onDelete}>Delete group</Button></div>
+      </div>
+    )
+  }
 
   return (
     <div className="gr-stack" style={{ gap: 12 }}>

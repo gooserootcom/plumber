@@ -109,23 +109,41 @@ func (s *Store) ListAgents(ctx context.Context) ([]*Agent, error) {
 // ---- secrets ----
 
 // Secret metadata (the value is never serialised).
+// A secret either holds an encrypted value (Provider == "") or a reference
+// to an external secret manager (Provider = vault|aws|gcp, Ref = path).
 type Secret struct {
 	ID          int64     `json:"id"`
 	Name        string    `json:"name"`
 	PipelineID  int64     `json:"pipeline_id"` // 0 = global
 	ValueEnc    string    `json:"-"`
+	Provider    string    `json:"provider"`
+	Ref         string    `json:"ref"`
 	Description string    `json:"description"`
 	UpdatedBy   string    `json:"updated_by"`
 	UpdatedAt   time.Time `json:"updated_at"`
 }
 
-// PutSecret creates or replaces a secret.
+const secretCols = `id,name,pipeline_id,value_enc,provider,ref,description,updated_by,updated_at`
+
+func scanSecret(sc interface{ Scan(...any) error }, x *Secret) error {
+	return sc.Scan(&x.ID, &x.Name, &x.PipelineID, &x.ValueEnc, &x.Provider, &x.Ref, &x.Description, &x.UpdatedBy, &x.UpdatedAt)
+}
+
+// PutSecret creates or replaces a secret. For a local secret, an empty
+// ValueEnc keeps the stored value; an external secret never stores a value.
 func (s *Store) PutSecret(ctx context.Context, sec *Secret) error {
 	sec.UpdatedAt = now()
-	return s.DB.QueryRowContext(ctx, `INSERT INTO secrets(name,pipeline_id,value_enc,description,updated_by,updated_at) VALUES(?,?,?,?,?,?)
-		ON CONFLICT(name,pipeline_id) DO UPDATE SET value_enc=CASE WHEN excluded.value_enc='' THEN secrets.value_enc ELSE excluded.value_enc END,
+	if sec.Provider != "" {
+		sec.ValueEnc = ""
+	} else {
+		sec.Ref = ""
+	}
+	return s.DB.QueryRowContext(ctx, `INSERT INTO secrets(name,pipeline_id,value_enc,provider,ref,description,updated_by,updated_at) VALUES(?,?,?,?,?,?,?,?)
+		ON CONFLICT(name,pipeline_id) DO UPDATE SET
+		value_enc=CASE WHEN excluded.provider<>'' THEN '' WHEN excluded.value_enc='' THEN secrets.value_enc ELSE excluded.value_enc END,
+		provider=excluded.provider, ref=excluded.ref,
 		description=excluded.description, updated_by=excluded.updated_by, updated_at=excluded.updated_at RETURNING id`,
-		sec.Name, sec.PipelineID, sec.ValueEnc, sec.Description, sec.UpdatedBy, sec.UpdatedAt).Scan(&sec.ID)
+		sec.Name, sec.PipelineID, sec.ValueEnc, sec.Provider, sec.Ref, sec.Description, sec.UpdatedBy, sec.UpdatedAt).Scan(&sec.ID)
 }
 
 // DeleteSecret removes a secret.
@@ -137,14 +155,20 @@ func (s *Store) DeleteSecret(ctx context.Context, id int64) error {
 // GetSecret fetches a secret.
 func (s *Store) GetSecret(ctx context.Context, id int64) (*Secret, error) {
 	var x Secret
-	err := s.DB.QueryRowContext(ctx, `SELECT id,name,pipeline_id,value_enc,description,updated_by,updated_at FROM secrets WHERE id=?`, id).
-		Scan(&x.ID, &x.Name, &x.PipelineID, &x.ValueEnc, &x.Description, &x.UpdatedBy, &x.UpdatedAt)
+	err := scanSecret(s.DB.QueryRowContext(ctx, `SELECT `+secretCols+` FROM secrets WHERE id=?`, id), &x)
+	return &x, notFound(err)
+}
+
+// FindSecret fetches a secret by name in an exact scope.
+func (s *Store) FindSecret(ctx context.Context, name string, pipelineID int64) (*Secret, error) {
+	var x Secret
+	err := scanSecret(s.DB.QueryRowContext(ctx, `SELECT `+secretCols+` FROM secrets WHERE name=? AND pipeline_id=?`, name, pipelineID), &x)
 	return &x, notFound(err)
 }
 
 // ListSecrets lists secrets; pipelineID < 0 lists all, otherwise that scope.
 func (s *Store) ListSecrets(ctx context.Context, pipelineID int64) ([]*Secret, error) {
-	q := `SELECT id,name,pipeline_id,value_enc,description,updated_by,updated_at FROM secrets`
+	q := `SELECT ` + secretCols + ` FROM secrets`
 	var args []any
 	if pipelineID >= 0 {
 		q += ` WHERE pipeline_id=?`
@@ -158,7 +182,7 @@ func (s *Store) ListSecrets(ctx context.Context, pipelineID int64) ([]*Secret, e
 	var out []*Secret
 	for rows.Next() {
 		var x Secret
-		if err := rows.Scan(&x.ID, &x.Name, &x.PipelineID, &x.ValueEnc, &x.Description, &x.UpdatedBy, &x.UpdatedAt); err != nil {
+		if err := scanSecret(rows, &x); err != nil {
 			return nil, err
 		}
 		out = append(out, &x)
@@ -166,20 +190,20 @@ func (s *Store) ListSecrets(ctx context.Context, pipelineID int64) ([]*Secret, e
 	return out, rows.Err()
 }
 
-// SecretsFor returns encrypted values visible to a pipeline (pipeline scope wins).
-func (s *Store) SecretsFor(ctx context.Context, pipelineID int64) (map[string]string, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT name, value_enc FROM secrets WHERE pipeline_id IN (0, ?) ORDER BY pipeline_id`, pipelineID)
+// SecretsFor returns the secrets visible to a pipeline by name (pipeline scope wins).
+func (s *Store) SecretsFor(ctx context.Context, pipelineID int64) (map[string]*Secret, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT `+secretCols+` FROM secrets WHERE pipeline_id IN (0, ?) ORDER BY pipeline_id`, pipelineID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := map[string]string{}
+	out := map[string]*Secret{}
 	for rows.Next() {
-		var n, v string
-		if err := rows.Scan(&n, &v); err != nil {
+		var x Secret
+		if err := scanSecret(rows, &x); err != nil {
 			return nil, err
 		}
-		out[n] = v
+		out[x.Name] = &x
 	}
 	return out, rows.Err()
 }

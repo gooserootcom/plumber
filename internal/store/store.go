@@ -198,6 +198,29 @@ var migrations = []string{
 		PRIMARY KEY(user_id, pipeline_id)
 	);
 	ALTER TABLE jobs ADD COLUMN outputs TEXT NOT NULL DEFAULT '{}';`,
+	// external secret managers: provider = vault|aws|gcp, ref = provider path
+	`ALTER TABLE secrets ADD COLUMN provider TEXT NOT NULL DEFAULT '';
+	ALTER TABLE secrets ADD COLUMN ref TEXT NOT NULL DEFAULT '';`,
+	// schedules: when each cron entry last fired, for catch-up after downtime
+	`CREATE TABLE schedule_runs (
+		pipeline_id INTEGER NOT NULL REFERENCES pipelines(id) ON DELETE CASCADE,
+		key TEXT NOT NULL,
+		last_run TIMESTAMP NOT NULL,
+		fired INTEGER NOT NULL DEFAULT 1, -- 0 = only a catch-up baseline, no run yet
+		PRIMARY KEY(pipeline_id, key)
+	);`,
+	// flaky tests: quarantined tests still run but their failures don't fail the job
+	`ALTER TABLE test_results ADD COLUMN quarantined INTEGER NOT NULL DEFAULT 0;
+	CREATE INDEX test_results_job ON test_results(job_id);
+	CREATE TABLE test_quarantine (
+		pipeline_id INTEGER NOT NULL REFERENCES pipelines(id) ON DELETE CASCADE,
+		suite TEXT NOT NULL,
+		name TEXT NOT NULL,
+		reason TEXT NOT NULL DEFAULT '',
+		created_by TEXT NOT NULL DEFAULT '',
+		created_at TIMESTAMP NOT NULL,
+		PRIMARY KEY(pipeline_id, suite, name)
+	);`,
 }
 
 func (s *Store) migrate() error {

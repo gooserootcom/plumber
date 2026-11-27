@@ -20,6 +20,8 @@ type Spec struct {
 	Defaults JobDefaults       `yaml:"defaults,omitempty" json:"defaults"`
 	Jobs     map[string]*Job   `yaml:"jobs" json:"jobs"`
 	Notify   []Notify          `yaml:"notify,omitempty" json:"notify,omitempty"`
+	// CommitStatus reports run status back to the Git host (on by default when possible).
+	CommitStatus *CommitStatus `yaml:"commit_status,omitempty" json:"commit_status,omitempty"`
 	// Concurrency: max simultaneous runs of this pipeline (0 = unlimited).
 	Concurrency int `yaml:"concurrency,omitempty" json:"concurrency,omitempty"`
 	// CancelPrevious cancels older in-flight runs on the same branch.
@@ -33,8 +35,9 @@ type Triggers struct {
 	Push        *RefFilter    `yaml:"push,omitempty" json:"push,omitempty"`
 	PullRequest *RefFilter    `yaml:"pull_request,omitempty" json:"pull_request,omitempty"`
 	Tag         *RefFilter    `yaml:"tag,omitempty" json:"tag,omitempty"`
-	Cron        StringList    `yaml:"cron,omitempty" json:"cron,omitempty"`
-	Poll        string        `yaml:"poll,omitempty" json:"poll,omitempty"`
+	Cron        CronList      `yaml:"cron,omitempty" json:"cron,omitempty"`
+	Timezone    string        `yaml:"timezone,omitempty" json:"timezone,omitempty"` // default timezone for cron entries
+	Poll        string        `yaml:"poll,omitempty" json:"poll,omitempty"`         // interval (5m) or cron expression
 	Manual      *bool         `yaml:"manual,omitempty" json:"manual,omitempty"`
 	Pipeline    []UpstreamRef `yaml:"pipeline,omitempty" json:"pipeline,omitempty"`
 }
@@ -126,7 +129,15 @@ type Step struct {
 	Retry           int               `yaml:"retry,omitempty" json:"retry,omitempty"`
 	Timeout         Duration          `yaml:"timeout,omitempty" json:"timeout,omitempty"`
 	WorkDir         string            `yaml:"workdir,omitempty" json:"workdir,omitempty"`
+	// Parallel makes this step a group whose child steps run at the same time
+	// in the same workspace. env and workdir on the group apply to every child.
+	Parallel []Step `yaml:"parallel,omitempty" json:"parallel,omitempty"`
+	// FailFast (groups only) cancels the other children as soon as one fails.
+	FailFast bool `yaml:"fail_fast,omitempty" json:"fail_fast,omitempty"`
 }
+
+// IsGroup reports whether the step is a parallel group.
+func (s Step) IsGroup() bool { return len(s.Parallel) > 0 }
 
 // UnmarshalYAML lets a step be written as a bare string ("- npm test").
 func (s *Step) UnmarshalYAML(n *yaml.Node) error {
@@ -146,6 +157,17 @@ func (s Step) Label() string {
 	if s.Uses != "" {
 		return s.Uses
 	}
+	if s.IsGroup() {
+		names := make([]string, len(s.Parallel))
+		for i, c := range s.Parallel {
+			names[i] = c.Label()
+		}
+		l := "Parallel: " + strings.Join(names, ", ")
+		if len(l) > 60 {
+			l = l[:57] + "..."
+		}
+		return l
+	}
 	line := strings.TrimSpace(strings.SplitN(strings.TrimSpace(s.Run), "\n", 2)[0])
 	if len(line) > 60 {
 		line = line[:57] + "..."
@@ -153,13 +175,68 @@ func (s Step) Label() string {
 	return line
 }
 
-// Notify sends a message when a run finishes.
+// Notify sends a message on run events.
 type Notify struct {
 	Slack   string     `yaml:"slack,omitempty" json:"slack,omitempty"`     // webhook URL (may be ${{ secrets.X }})
+	Discord string     `yaml:"discord,omitempty" json:"discord,omitempty"` // Discord channel webhook URL
+	Teams   string     `yaml:"teams,omitempty" json:"teams,omitempty"`     // Microsoft Teams incoming webhook URL
 	Webhook string     `yaml:"webhook,omitempty" json:"webhook,omitempty"` // generic JSON POST
 	Email   StringList `yaml:"email,omitempty" json:"email,omitempty"`
-	On      StringList `yaml:"on,omitempty" json:"on,omitempty"` // success, failure, always, fixed (default: failure, fixed)
+	// On lists events: started, approval, success, failure, fixed, changed, cancelled, always
+	// (default: failure, fixed).
+	On StringList `yaml:"on,omitempty" json:"on,omitempty"`
 }
+
+// CommitStatus configures status reporting to the Git host (GitHub, GitLab, Gitea, Bitbucket),
+// so pull requests show the result and the check can be made required.
+// `commit_status: false` turns it off; a mapping overrides the defaults.
+type CommitStatus struct {
+	Disabled bool   `yaml:"-" json:"disabled,omitempty"`
+	Context  string `yaml:"context,omitempty" json:"context,omitempty"`   // check name (default "plumber/<pipeline>")
+	Token    string `yaml:"token,omitempty" json:"token,omitempty"`       // API token (default: the pipeline's git credential)
+	Provider string `yaml:"provider,omitempty" json:"provider,omitempty"` // github | gitlab | gitea | bitbucket (default: from repo URL)
+	APIURL   string `yaml:"api_url,omitempty" json:"api_url,omitempty"`   // API base for self-hosted instances
+}
+
+// UnmarshalYAML accepts `true`, `false` or a mapping.
+func (c *CommitStatus) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind == yaml.ScalarNode {
+		var on bool
+		if err := n.Decode(&on); err != nil {
+			return fmt.Errorf("line %d: commit_status must be true, false or a mapping", n.Line)
+		}
+		*c = CommitStatus{Disabled: !on}
+		return nil
+	}
+	if n.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			switch k := n.Content[i]; k.Value {
+			case "context", "token", "provider", "api_url":
+			default:
+				return fmt.Errorf("line %d: field %s not found in commit_status (context, token, provider, api_url)", k.Line, k.Value)
+			}
+		}
+	}
+	type raw CommitStatus
+	var r raw
+	if err := n.Decode(&r); err != nil {
+		return err
+	}
+	*c = CommitStatus(r)
+	return nil
+}
+
+// MarshalYAML writes `false` for a disabled block so it round-trips.
+func (c CommitStatus) MarshalYAML() (any, error) {
+	if c.Disabled {
+		return false, nil
+	}
+	type raw CommitStatus
+	return raw(c), nil
+}
+
+// Enabled reports whether status reporting is on (default true).
+func (c *CommitStatus) Enabled() bool { return c == nil || !c.Disabled }
 
 // StringList accepts a scalar or a sequence.
 type StringList []string
@@ -291,17 +368,7 @@ func (s *Spec) Validate() error {
 			}
 		}
 		for i, st := range j.Steps {
-			if st.Run == "" && st.Uses == "" {
-				p = append(p, fmt.Sprintf("job %q step %d needs 'run' or 'uses'", id, i+1))
-			}
-			if st.Run != "" && st.Uses != "" {
-				p = append(p, fmt.Sprintf("job %q step %d cannot have both 'run' and 'uses'", id, i+1))
-			}
-			if st.If != "" {
-				if _, err := ParseExpr(st.If); err != nil {
-					p = append(p, fmt.Sprintf("job %q step %d: invalid if: %v", id, i+1, err))
-				}
-			}
+			p = append(p, validateStep(st, fmt.Sprintf("job %q step %d", id, i+1), true)...)
 		}
 		if j.If != "" {
 			if _, err := ParseExpr(j.If); err != nil {
@@ -337,6 +404,14 @@ func (s *Spec) Validate() error {
 			p = append(p, fmt.Sprintf("choice parameter %q needs options", prm.Name))
 		}
 	}
+	p = append(p, s.On.validateSchedules()...)
+	if cs := s.CommitStatus; cs != nil && cs.Provider != "" {
+		switch cs.Provider {
+		case "github", "gitlab", "gitea", "bitbucket":
+		default:
+			p = append(p, fmt.Sprintf("commit_status.provider %q must be github, gitlab, gitea or bitbucket", cs.Provider))
+		}
+	}
 	if len(p) == 0 {
 		order, err := topo(s.Jobs)
 		if err != nil {
@@ -349,6 +424,38 @@ func (s *Spec) Validate() error {
 		return &ValidationError{Problems: p}
 	}
 	return nil
+}
+
+// validateStep checks one step; groups are allowed only at the top level of a job.
+func validateStep(st Step, where string, topLevel bool) []string {
+	var p []string
+	if st.If != "" {
+		if _, err := ParseExpr(st.If); err != nil {
+			p = append(p, fmt.Sprintf("%s: invalid if: %v", where, err))
+		}
+	}
+	if st.IsGroup() {
+		if !topLevel {
+			return append(p, fmt.Sprintf("%s: parallel groups cannot be nested", where))
+		}
+		if st.Run != "" || st.Uses != "" || len(st.With) > 0 || st.Retry != 0 || st.Timeout != 0 {
+			p = append(p, fmt.Sprintf("%s: a parallel group cannot have run, uses, with, retry or timeout (set them on its steps)", where))
+		}
+		for k, c := range st.Parallel {
+			p = append(p, validateStep(c, fmt.Sprintf("%s parallel step %d", where, k+1), false)...)
+		}
+		return p
+	}
+	if st.FailFast {
+		p = append(p, fmt.Sprintf("%s: fail_fast only applies to a parallel group", where))
+	}
+	if st.Run == "" && st.Uses == "" {
+		p = append(p, fmt.Sprintf("%s needs 'run' or 'uses'", where))
+	}
+	if st.Run != "" && st.Uses != "" {
+		p = append(p, fmt.Sprintf("%s cannot have both 'run' and 'uses'", where))
+	}
+	return p
 }
 
 func validID(id string) bool {
