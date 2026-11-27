@@ -23,7 +23,7 @@ services:
     volumes:
       # Same absolute path on host and in the container: job containers are
       # started on the host Docker and bind-mount their workspace by this path.
-      - ./${PLUMBER_DATA_DIR}:${PLUMBER_DATA_DIR}
+      - ${PLUMBER_DATA_DIR}:${PLUMBER_DATA_DIR}
       # Lets pipelines run jobs in container images. Remove if you don't need that.
       - /var/run/docker.sock:/var/run/docker.sock
     logging:

@@ -142,7 +142,7 @@ function Shell({ children }: { children: React.ReactNode }) {
   return (
     <div className="g-shell">
       <nav className="gr-sidebar gr-sidebar--wide" aria-label="Main">
-        <Link to="/" aria-label="Plumber home"><Logo kind="plumber-white" className="gr-sidebar__logo g-logo-full" /><Logo kind="symbol-white" className="gr-sidebar__logo g-logo-mark" /></Link>
+        <Link to="/" aria-label="Plumber home"><Logo kind="plumber-white" className="gr-sidebar__logo g-logo-full" /><span className="gr-sidebar__logo g-logo-mark" aria-hidden="true">pb</span></Link>
         {main.map(item)}
         <div className="g-side-section">Manage</div>
         {manage.map(item)}
