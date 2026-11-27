@@ -1,0 +1,81 @@
+# Automated testing on every push and pull request: unit tests across a Node.js matrix,
+# integration tests against a real Postgres sidecar, and API tests against the app
+# started inside the job. All JUnit reports show up in the run's Tests tab.
+#
+#   goose validate examples/automated-testing.yml
+#
+# Expects an npm project with scripts: test:unit, test:integration, start (listening on :3000),
+# each writing JUnit XML to reports/ (e.g. jest-junit, mocha-junit-reporter).
+# The agent needs Docker (jobs run in node images; Postgres runs as a service container).
+name: automated-testing
+
+on:
+  push: { branches: ["**"] }
+  pull_request: {}
+  manual: true
+
+cancel_previous: true
+
+jobs:
+  unit:
+    image: node:${{ matrix.node }}
+    matrix:
+      node: ["20", "22"]
+    cache:
+      key: npm-${{ matrix.node }}-${{ hashFiles('package-lock.json') }}
+      paths: [node_modules]
+    steps:
+      - npm ci
+      - npm run test:unit
+    tests: [reports/*.xml]
+
+  integration:
+    needs: unit
+    image: node:22
+    services:
+      - image: postgres:16
+        alias: db
+        env: { POSTGRES_PASSWORD: test, POSTGRES_DB: app_test }
+    env:
+      DATABASE_URL: postgres://postgres:test@db:5432/app_test
+    steps:
+      - npm ci
+      - name: Wait for Postgres
+        run: |
+          for i in $(seq 1 30); do
+            node -e "require('net').connect(5432,'db').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))" && exit 0
+            sleep 1
+          done
+          echo "postgres did not start"; exit 1
+      - npm run test:integration
+    tests: [reports/*.xml]
+
+  api:
+    needs: unit
+    image: node:22
+    steps:
+      - npm ci
+      - name: Start the app
+        run: |
+          nohup npm start > app.log 2>&1 &
+          for i in $(seq 1 30); do curl -fs http://127.0.0.1:3000/health && exit 0; sleep 1; done
+          cat app.log; exit 1
+      - name: Health endpoint returns 200
+        uses: http
+        with:
+          url: http://127.0.0.1:3000/health
+          method: GET
+          expect: "200"
+      - name: Unknown route returns 404
+        uses: http
+        with:
+          url: http://127.0.0.1:3000/does-not-exist
+          method: GET
+          expect: "404"
+      - name: Create an item
+        uses: http
+        with:
+          url: http://127.0.0.1:3000/api/items
+          body: '{"name": "goose-${{ run.number }}"}'
+          expect: "201"
+    artifacts: [app.log]

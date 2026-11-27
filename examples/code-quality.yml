@@ -1,0 +1,81 @@
+# Code quality gate for pull requests and main: linters, SonarQube analysis with quality-gate
+# enforcement, and a Trivy security scan (vulnerable dependencies, leaked secrets, IaC
+# misconfigurations). Reports are uploaded as artifacts.
+#
+#   goose validate examples/code-quality.yml
+#
+# Required secrets (Settings → Secrets):
+#   SONAR_TOKEN   SonarQube / SonarCloud analysis token
+# Params:
+#   sonar_url     SonarQube server URL (SonarCloud: https://sonarcloud.io)
+#
+# sonarqube and trivy use the tool on the agent if installed, otherwise their official images
+# (the agent then needs Docker). Note: from inside a container, "localhost" is the container —
+# point sonar_url at an address the container can reach.
+name: code-quality
+
+on:
+  push: { branches: [main] }
+  pull_request: {}
+  manual: true
+
+params:
+  - name: sonar_url
+    type: string
+    default: https://sonar.example.com
+    description: SonarQube server URL
+  - name: project_key
+    type: string
+    default: my-project
+    description: SonarQube project key
+
+cancel_previous: true
+
+jobs:
+  lint:
+    image: node:22
+    steps:
+      - npm ci
+      - name: ESLint
+        run: npx eslint . --format junit --output-file reports/eslint.xml
+      - name: Prettier
+        run: npx prettier --check .
+    tests: [reports/eslint.xml]
+
+  shellcheck:
+    image: koalaman/shellcheck-alpine:stable
+    steps:
+      - name: ShellCheck all scripts
+        run: |
+          files=$(find . -name '*.sh' -not -path './node_modules/*')
+          [ -z "$files" ] && { echo "no shell scripts"; exit 0; }
+          shellcheck $files
+
+  sonarqube:
+    steps:
+      - uses: sonarqube
+        with:
+          host_url: ${{ params.sonar_url }}
+          token: ${{ secrets.SONAR_TOKEN }}
+          project_key: ${{ params.project_key }}
+          sources: src
+          wait_quality_gate: true
+
+  security-scan:
+    steps:
+      - name: Dependencies, secrets and misconfigurations
+        uses: trivy
+        with:
+          scan_type: fs
+          severity: HIGH,CRITICAL
+          ignore_unfixed: true
+          skip_dirs: node_modules
+      - name: SARIF report (never fails)
+        if: always()
+        uses: trivy
+        with:
+          scan_type: fs
+          fail_on_findings: false
+          format: sarif
+          output: reports/trivy.sarif
+          skip_dirs: node_modules

@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Plumber by Gooseroot</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <!-- Apply saved appearance before first paint; mirrors apply() in src/appearance.ts. -->
+    <script>try{var e=document.documentElement,a={};try{a=JSON.parse(localStorage.getItem('goose-appearance')||'{}')||{}}catch(x){}
+var t=a.theme||localStorage.getItem('goose-theme')||'system';if(t==='system')t=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';
+e.setAttribute('data-theme',t);e.style.colorScheme=t;
+var m={accent:'data-accent',contrast:'data-contrast',density:'data-density',radius:'data-radius',font:'data-font',motion:'data-motion',sidebar:'data-sidebar'};
+for(var k in m)if(typeof a[k]==='string')e.setAttribute(m[k],a[k]);
+if(a.logLineNumbers===false)e.setAttribute('data-log-lines','off');
+if(typeof a.scale==='number')e.style.setProperty('--ui-scale',String(a.scale));
+if(typeof a.logSize==='number')e.style.setProperty('--log-size',a.logSize+'px');
+if(typeof a.codeSize==='number')e.style.setProperty('--code-size',a.codeSize+'px')}catch(x){}</script>
+  </head>
+  <body>
+    <div id="root" class="gr"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

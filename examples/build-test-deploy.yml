@@ -1,0 +1,143 @@
+# Full CI/CD on every push to a branch: test → build & push to Docker Hub → SSH to the
+# server, pull the new image and restart the service with docker compose.
+#
+#   goose validate examples/build-test-deploy.yml
+#
+# Required secrets (Settings → Secrets):
+#   DOCKERHUB_USERNAME   Docker Hub user that owns the image
+#   DOCKERHUB_TOKEN      Docker Hub access token (Read & Write)
+#   DEPLOY_HOST          Server hostname or IP
+#   DEPLOY_USER          SSH user on the server (must be able to run docker)
+#   DEPLOY_SSH_KEY       Private key for DEPLOY_USER (full PEM contents)
+#   DEPLOY_PATH          Folder on the server that holds docker-compose.yml
+# Optional secrets (an unset secret resolves to an empty string):
+#   DEPLOY_PORT          SSH port (default 22)
+#
+# On the server, docker-compose.yml should reference the image through IMAGE_TAG, e.g.
+#   services:
+#     app:
+#       image: <dockerhub-user>/my-app:${IMAGE_TAG:-latest}
+#
+# The agent needs Docker with buildx and an OpenSSH client.
+name: build-test-deploy
+
+on:
+  push: { branches: [main] }   # the branch to pull from; webhook from your Git host
+  manual: true
+
+params:
+  - name: image_name
+    type: string
+    default: my-app
+    description: Docker Hub repository name (pushed as <DOCKERHUB_USERNAME>/<image_name>)
+  - name: test_image
+    type: string
+    default: node:20
+    description: Container image the tests run in (e.g. golang:1.23, python:3.12, node:20)
+  - name: test_command
+    type: text
+    default: |
+      npm ci
+      npm test
+    description: Shell commands that run the test suite
+  - name: service
+    type: string
+    default: app
+    description: docker compose service to restart on the server
+
+concurrency: 1   # deploys queue instead of overlapping
+
+jobs:
+  # 1 + 2: check out the pushed commit (automatic) and run the tests
+  test:
+    image: ${{ params.test_image }}
+    timeout: 30m
+    steps:
+      - name: Run tests
+        run: ${{ params.test_command }}
+
+  # 3 + 4: build the image and push it to Docker Hub
+  build-and-push:
+    needs: test
+    timeout: 45m
+    env:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+      IMAGE_NAME: ${{ params.image_name }}
+    steps:
+      - name: Compute tags
+        run: |
+          image="docker.io/$DOCKERHUB_USERNAME/$IMAGE_NAME"
+          tag="sha-$(printf '%s' "$GOOSE_COMMIT" | cut -c1-7)"
+          echo "IMAGE=$image" >> "$GOOSE_ENV"
+          echo "TAG=$tag" >> "$GOOSE_ENV"
+          echo "tag=$tag" >> "$GOOSE_OUTPUT"
+          echo "Image: $image:$tag (+ latest)"
+
+      - name: Log in to Docker Hub
+        run: printf '%s' "$DOCKERHUB_TOKEN" | docker login docker.io --username "$DOCKERHUB_USERNAME" --password-stdin
+
+      - name: Build and push
+        retry: 1
+        run: |
+          docker buildx build . \
+            --file Dockerfile \
+            --tag "$IMAGE:$TAG" \
+            --tag "$IMAGE:latest" \
+            --label "org.opencontainers.image.revision=$GOOSE_COMMIT" \
+            --push
+
+      - name: Log out
+        if: always()
+        run: docker logout docker.io || true
+
+  # 5 + 6: SSH to the server, pull the new image, restart the service
+  deploy:
+    needs: build-and-push
+    timeout: 15m
+    checkout: false
+    env:
+      IMAGE_TAG: ${{ needs.build-and-push.outputs.tag }}
+      SERVICE: ${{ params.service }}
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+      DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+      DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+      DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+    steps:
+      - name: Set up SSH key
+        run: |
+          key="$(mktemp)"
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$key"
+          chmod 600 "$key"
+          echo "SSH_KEY_FILE=$key" >> "$GOOSE_ENV"
+
+      - name: Pull image and restart service
+        run: |
+          # Values go over stdin as quoted assignments, so no secret shows up on a command line.
+          q() { printf "%s='%s'\n" "$1" "$(printf '%s' "$2" | sed "s/'/'\\\\''/g")"; }
+          {
+            q IMAGE_TAG "$IMAGE_TAG"
+            q SERVICE "$SERVICE"
+            q DEPLOY_PATH "$DEPLOY_PATH"
+            q DOCKERHUB_USERNAME "$DOCKERHUB_USERNAME"
+            q DOCKERHUB_TOKEN "$DOCKERHUB_TOKEN"
+            cat <<'REMOTE'
+          set -euo pipefail
+          export IMAGE_TAG
+          cd "$DEPLOY_PATH"
+          printf '%s' "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin
+          docker compose pull "$SERVICE"
+          docker compose up -d --no-deps "$SERVICE"
+          docker image prune -f
+          docker compose ps "$SERVICE"
+          REMOTE
+          } | ssh -i "$SSH_KEY_FILE" -p "${DEPLOY_PORT:-22}" \
+                -o StrictHostKeyChecking=accept-new -o BatchMode=yes \
+                "$DEPLOY_USER@$DEPLOY_HOST" bash -s
+
+      - name: Remove SSH key
+        if: always()
+        run: rm -f "$SSH_KEY_FILE"

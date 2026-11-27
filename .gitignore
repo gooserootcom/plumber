@@ -1,0 +1,52 @@
+# --- Go build output ---
+bin/
+/goose
+*.exe
+*.test
+*.out
+coverage.*
+go.work
+go.work.sum
+
+# --- Local runtime data (dev server: --data ./goose-data) ---
+goose-data/
+goose-agent/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# --- Web UI ---
+web/node_modules/
+web/tsconfig.tsbuildinfo
+# Built UI is embedded via //go:embed all:dist, so keep a placeholder
+# file in the directory for clean checkouts to compile.
+web/dist/*
+!web/dist/.keep
+
+# --- Release bundles (make release / package targets) ---
+production/
+production-docker/
+production.tar.gz
+*.tar.gz
+
+# --- Secrets & local env (examples stay tracked) ---
+.env
+.env.*
+!.env.example
+*.env
+!*.env.example
+
+# --- Logs ---
+*.log
+npm-debug.log*
+
+# --- Editors / OS ---
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*~
+
+# --- Claude Code local settings ---
+.claude/settings.local.json

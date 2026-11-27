@@ -1,0 +1,65 @@
+# A tour of goose.yml: triggers, params, a matrix, outputs, conditions and artifacts.
+#
+#   goose run examples/goose.yml
+name: hello-goose
+
+on:
+  push: { branches: [main, "release/*"] }
+  pull_request: {}
+  cron: "0 3 * * 1-5"        # weekdays at 03:00
+  manual: true
+
+params:
+  - name: target
+    type: choice
+    options: [staging, production]
+    description: Where to deploy
+  - name: verbose
+    type: bool
+    default: "false"
+
+env:
+  APP_NAME: hello-goose
+
+defaults:
+  timeout: 15m
+
+jobs:
+  lint:
+    steps:
+      - echo "Linting $APP_NAME on branch $GOOSE_BRANCH"
+
+  test:
+    matrix:
+      version: ["1.0", "2.0"]
+    steps:
+      - name: Unit tests
+        run: |
+          mkdir -p reports
+          echo "testing against v${{ matrix.version }}"
+          cat > reports/junit-${{ matrix.version }}.xml <<'XML'
+          <testsuite name="unit"><testcase name="adds numbers" time="0.01"/><testcase name="parses config" time="0.02"/></testsuite>
+          XML
+    tests: [reports/*.xml]
+
+  build:
+    needs: [lint, test]
+    steps:
+      - name: Compile
+        run: |
+          mkdir -p dist
+          echo "built at $(date)" > dist/app.txt
+          echo "version=1.0.${{ run.number }}" >> $GOOSE_OUTPUT
+    artifacts: [dist/**]
+
+  deploy:
+    needs: [build]
+    if: params.target == 'production' || branch == 'main'
+    steps:
+      - echo "Deploying version ${{ needs.build.outputs.version }} to ${{ params.target }}"
+
+  report:
+    needs: [deploy]
+    if: always()
+    steps:
+      - echo "Pipeline finished with status ${{ needs.deploy.status }}"

@@ -1,0 +1,115 @@
+# Builds the backend and frontend Docker images and pushes them to Docker Hub
+# on every push to main (or manually from "Run pipeline").
+#
+#   goose validate examples/docker-publish.yml
+#
+# Required configuration:
+#   Secrets (Settings → Secrets):
+#     DOCKERHUB_TOKEN      Docker Hub access token with Read & Write scope
+#   Params (override per run, or change the defaults below):
+#     dockerhub_username   Docker Hub account used to log in
+#     namespace            Docker Hub user/org to push to; empty = dockerhub_username
+#     platforms            e.g. "linux/amd64,linux/arm64"
+#
+# Published images:
+#   <namespace>/goosebot-backend   (API, worker and migrate all use this image)
+#   <namespace>/goosebot-frontend
+# Tags: latest (main only), <branch>, sha-<short sha>
+#
+# The agent needs Docker with the buildx plugin (bundled with Docker Engine 23+).
+name: docker-publish
+
+on:
+  push: { branches: [main] }
+  manual: true
+
+params:
+  - name: dockerhub_username
+    type: string
+    default: my-dockerhub-user
+    description: Docker Hub account used to log in
+  - name: namespace
+    type: string
+    default: ""
+    description: Docker Hub user/org to push to (defaults to dockerhub_username)
+  - name: platforms
+    type: string
+    default: linux/amd64
+    description: Comma-separated target platforms, e.g. linux/amd64,linux/arm64
+
+# Like `concurrency: cancel-in-progress` — a newer push to the branch cancels the older run.
+cancel_previous: true
+
+jobs:
+  build-and-push:
+    name: Build & push goosebot-${{ matrix.component }}
+    timeout: 45m
+    matrix:
+      component: [backend, frontend]     # build context is ./<component>
+    env:
+      IMAGE_NAME: goosebot-${{ matrix.component }}
+      CONTEXT: ./${{ matrix.component }}
+      DOCKERHUB_USERNAME: ${{ params.dockerhub_username }}
+      DOCKERHUB_NAMESPACE: ${{ params.namespace }}
+      DOCKER_PLATFORMS: ${{ params.platforms }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+    steps:
+      - name: Check Docker Hub configuration
+        run: |
+          missing=0
+          if [ -z "$DOCKERHUB_USERNAME" ]; then echo "error: param dockerhub_username is not set"; missing=1; fi
+          if [ -z "$DOCKERHUB_TOKEN" ]; then echo "error: secret DOCKERHUB_TOKEN is not set"; missing=1; fi
+          exit $missing
+
+      - name: Compute image tags
+        run: |
+          ns="${DOCKERHUB_NAMESPACE:-$DOCKERHUB_USERNAME}"
+          image="docker.io/$ns/$IMAGE_NAME"
+          branch_tag=$(printf '%s' "$GOOSE_BRANCH" | tr -c 'A-Za-z0-9_.-' '-' | cut -c1-128)
+          tags="$image:sha-$(printf '%s' "$GOOSE_COMMIT" | cut -c1-7)"
+          [ -n "$branch_tag" ] && tags="$tags $image:$branch_tag"
+          [ "$GOOSE_BRANCH" = "main" ] && tags="$tags $image:latest"
+          echo "IMAGE=$image" >> "$GOOSE_ENV"
+          echo "TAGS=$tags" >> "$GOOSE_ENV"
+          echo "tags=$tags" >> "$GOOSE_OUTPUT"
+          echo "Tags: $tags"
+
+      - name: Set up QEMU (multi-arch builds)
+        if: contains(env.DOCKER_PLATFORMS, ',')
+        run: docker run --rm --privileged tonistiigi/binfmt --install all
+
+      - name: Set up Docker Buildx
+        run: |
+          docker buildx inspect goose-builder >/dev/null 2>&1 \
+            || docker buildx create --name goose-builder --driver docker-container
+          docker buildx use goose-builder
+
+      - name: Log in to Docker Hub
+        run: printf '%s' "$DOCKERHUB_TOKEN" | docker login docker.io --username "$DOCKERHUB_USERNAME" --password-stdin
+
+      - name: Build and push
+        retry: 1
+        run: |
+          set --
+          for t in $TAGS; do set -- "$@" --tag "$t"; done
+          docker buildx build "$CONTEXT" \
+            --platform "$DOCKER_PLATFORMS" \
+            "$@" \
+            --label "org.opencontainers.image.revision=$GOOSE_COMMIT" \
+            --label "org.opencontainers.image.created=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --label "org.opencontainers.image.title=$IMAGE_NAME" \
+            --cache-from "type=registry,ref=$IMAGE:buildcache" \
+            --cache-to "type=registry,ref=$IMAGE:buildcache,mode=max" \
+            --provenance=true \
+            --sbom=true \
+            --push
+
+      - name: Log out
+        if: always()
+        run: docker logout docker.io || true
+
+      - name: Summary
+        run: |
+          echo "### $IMAGE_NAME"
+          echo "Platforms: $DOCKER_PLATFORMS"
+          for t in $TAGS; do echo "  $t"; done

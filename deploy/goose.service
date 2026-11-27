@@ -1,0 +1,22 @@
+# systemd unit for Plumber by Gooseroot.
+# Assumes the production folder is at /opt/plumber. Install with:
+#   sudo cp goose.service /etc/systemd/system/plumber.service
+#   sudo systemctl daemon-reload && sudo systemctl enable --now plumber
+[Unit]
+Description=Plumber by Gooseroot CI/CD server
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/plumber
+EnvironmentFile=/opt/plumber/goose.env
+ExecStart=/opt/plumber/goose server
+Restart=on-failure
+RestartSec=5
+# Uncomment to run as a dedicated user (it needs the docker group for container jobs):
+# User=plumber
+# Group=plumber
+
+[Install]
+WantedBy=multi-user.target

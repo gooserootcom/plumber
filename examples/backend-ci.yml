@@ -1,0 +1,50 @@
+# On every push to main: run tests and verify the binary builds.
+# Release/CD stays in docker-publish.yml.
+#
+#   goose validate examples/backend-ci.yml
+#   goose run examples/backend-ci.yml            # run locally from a Go module root
+#
+# The job runs in the official golang image, which already ships gcc and libc6-dev
+# (needed because mattn/go-sqlite3 requires CGO). Set the go_version param to match
+# the `go` line in go.mod. The agent needs Docker.
+name: backend-ci
+
+on:
+  push: { branches: [main] }
+  manual: true
+
+params:
+  - name: go_version
+    type: string
+    default: "1.26"
+    description: Go toolchain version (golang:<go_version> image), keep in sync with go.mod
+
+# Like `concurrency: cancel-in-progress` — a newer push to the branch cancels the older run.
+cancel_previous: true
+
+jobs:
+  test-and-build:
+    image: golang:${{ params.go_version }}
+    timeout: 30m
+    env:
+      CGO_ENABLED: "1"
+    cache:
+      key: go-${{ params.go_version }}-${{ hashFiles('go.sum') }}
+      paths: [.cache/go-mod, .cache/go-build]
+    steps:
+      - name: Set up Go caches
+        run: |
+          # Keep Go's module and build caches inside the workspace so `cache:` can save them.
+          echo "GOMODCACHE=$PWD/.cache/go-mod" >> "$GOOSE_ENV"
+          echo "GOCACHE=$PWD/.cache/go-build" >> "$GOOSE_ENV"
+          go version
+          gcc --version | head -1
+
+      - name: Download modules
+        run: go mod download
+
+      - name: Run tests
+        run: go test ./... -count=1
+
+      - name: Verify build
+        run: go build -trimpath -ldflags="-s -w" -o /tmp/truerp .

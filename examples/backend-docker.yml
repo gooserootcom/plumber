@@ -1,0 +1,136 @@
+# CI: build & push the image to Docker Hub on semver tags (v1.2.3).
+# CD: SSH to the VPS, pull the new tag, recreate the container, health-check.
+#
+#   goose validate examples/backend-docker.yml
+#
+# Required secrets (Settings → Secrets):
+#   DOCKERHUB_USERNAME   Docker Hub user that owns the image
+#   DOCKERHUB_TOKEN      Docker Hub access token (push + optional server pull)
+#   DEPLOY_HOST          Server hostname or IP (e.g. api.example.com)
+#   DEPLOY_USER          SSH user on the server (e.g. deploy)
+#   DEPLOY_SSH_KEY       Private key for DEPLOY_USER (full PEM contents)
+#   DEPLOY_PATH          Absolute path to the folder with prod-compose.yml
+# Optional secrets (an unset secret resolves to an empty string):
+#   DEPLOY_PORT          SSH port (default 22)
+#   DEPLOY_HEALTH_URL    Override health URL after deploy
+#                        (default: http://127.0.0.1:8088/health on the server)
+#
+# The agent needs Docker with buildx (build job) and an OpenSSH client (deploy job).
+name: backend-docker
+
+on:
+  tag: { branches: ["v*"] }    # tag filter patterns go under `branches`
+
+# cancel-in-progress: false → runs queue instead of cancelling each other.
+concurrency: 1
+
+env:
+  IMAGE_NAME: truerp-api
+
+jobs:
+  build-and-push:
+    timeout: 45m
+    env:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+    steps:
+      - name: Resolve image version
+        run: |
+          TAG="${GOOSE_TAG:?this pipeline must be started by a v* tag}"
+          VERSION="${TAG#v}"
+          MAJOR_MINOR=$(printf '%s' "$VERSION" | cut -d. -f1,2)
+          echo "version=$VERSION" >> "$GOOSE_OUTPUT"
+          echo "VERSION=$VERSION" >> "$GOOSE_ENV"
+          echo "MAJOR_MINOR=$MAJOR_MINOR" >> "$GOOSE_ENV"
+          echo "Resolved IMAGE_TAG=$VERSION"
+
+      - name: Set up Docker Buildx
+        run: |
+          docker buildx inspect goose-builder >/dev/null 2>&1 \
+            || docker buildx create --name goose-builder --driver docker-container
+          docker buildx use goose-builder
+
+      - name: Log in to Docker Hub
+        run: printf '%s' "$DOCKERHUB_TOKEN" | docker login docker.io --username "$DOCKERHUB_USERNAME" --password-stdin
+
+      - name: Build and push
+        run: |
+          image="docker.io/$DOCKERHUB_USERNAME/$IMAGE_NAME"
+          docker buildx build . \
+            --file Dockerfile \
+            --tag "$image:$VERSION" \
+            --tag "$image:$MAJOR_MINOR" \
+            --tag "$image:latest" \
+            --label "org.opencontainers.image.version=$VERSION" \
+            --label "org.opencontainers.image.revision=$GOOSE_COMMIT" \
+            --label "org.opencontainers.image.created=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --cache-from "type=registry,ref=$image:buildcache" \
+            --cache-to "type=registry,ref=$image:buildcache,mode=max" \
+            --push
+
+      - name: Log out
+        if: always()
+        run: docker logout docker.io || true
+
+  deploy:
+    needs: build-and-push
+    timeout: 15m
+    checkout: false
+    env:
+      IMAGE_TAG: ${{ needs.build-and-push.outputs.version }}
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+      DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+      DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+      DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+      DEPLOY_HEALTH_URL: ${{ secrets.DEPLOY_HEALTH_URL }}
+    steps:
+      - name: Set up SSH key
+        run: |
+          key="$(mktemp)"
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$key"
+          chmod 600 "$key"
+          echo "SSH_KEY_FILE=$key" >> "$GOOSE_ENV"
+
+      # To also sync files first (the commented-out scp step in the original), enable
+      # `checkout` on this job and add:
+      #   scp -i "$SSH_KEY_FILE" -P "${DEPLOY_PORT:-22}" -o StrictHostKeyChecking=accept-new \
+      #     prod-compose.yml scripts/deploy.sh "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_PATH/"
+
+      - name: Pull image and restart container
+        run: |
+          # Values are passed as quoted variable assignments; the remote script below
+          # is sent on stdin so nothing secret appears on the command line.
+          q() { printf "%s='%s'" "$1" "$(printf '%s' "$2" | sed "s/'/'\\\\''/g")"; }
+          {
+            q IMAGE_TAG "$IMAGE_TAG"; echo
+            q DOCKERHUB_USERNAME "$DOCKERHUB_USERNAME"; echo
+            q DOCKERHUB_TOKEN "$DOCKERHUB_TOKEN"; echo
+            q DEPLOY_HEALTH_URL "$DEPLOY_HEALTH_URL"; echo
+            q DEPLOY_PATH "$DEPLOY_PATH"; echo
+            cat <<'REMOTE'
+          set -euo pipefail
+          export IMAGE_TAG
+          cd "$DEPLOY_PATH"
+          # chmod +x scripts/deploy.sh
+
+          # Login when the image is private (harmless if public)
+          if [ -n "${DOCKERHUB_USERNAME:-}" ] && [ -n "${DOCKERHUB_TOKEN:-}" ]; then
+            printf '%s' "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin
+          fi
+
+          if [ -n "${DEPLOY_HEALTH_URL:-}" ]; then
+            export HEALTH_URL="$DEPLOY_HEALTH_URL"
+          fi
+
+          ./scripts/deploy.sh
+          REMOTE
+          } | ssh -i "$SSH_KEY_FILE" -p "${DEPLOY_PORT:-22}" \
+                -o StrictHostKeyChecking=accept-new -o BatchMode=yes \
+                "$DEPLOY_USER@$DEPLOY_HOST" bash -s
+
+      - name: Remove SSH key
+        if: always()
+        run: rm -f "$SSH_KEY_FILE"

@@ -1,0 +1,127 @@
+# CI → Docker → continuous deployment to staging → continuous delivery to production.
+# Every push to main is tested, built into a Docker image, scanned, pushed, and deployed to
+# staging automatically. Production waits for a maintainer's approval, then rolls out host
+# by host over SSH with a health check.
+#
+#   goose validate examples/release-pipeline.yml
+#
+# Required secrets (Settings → Secrets):
+#   REGISTRY_USER / REGISTRY_TOKEN   registry login (Docker Hub, GHCR…)
+#   DEPLOY_SSH_KEY                   private key of the deploy user on all servers
+#   STAGING_HOST                     staging server
+#   PROD_HOSTS                       production servers, comma separated
+# Optional:
+#   HOST_FINGERPRINT                 pin the servers' SSH host key (SHA256:…)
+#   SLACK_WEBHOOK                    release notifications
+#
+# Servers run the app with docker compose from /srv/app, using image ${IMAGE}:${TAG}.
+name: release-pipeline
+
+on:
+  push: { branches: [main] }
+  manual: true
+
+params:
+  - name: image
+    type: string
+    default: docker.io/acme/web
+    description: Image repository to push to
+  - name: skip_staging
+    type: bool
+    default: "false"
+    description: Go straight to the production approval
+
+concurrency: 1
+
+notify:
+  - slack: ${{ secrets.SLACK_WEBHOOK }}
+    on: [failure, fixed]
+
+jobs:
+  test:
+    stage: CI
+    image: node:22
+    steps:
+      - npm ci
+      - npm test
+    tests: [reports/*.xml]
+
+  image:
+    stage: Build
+    needs: test
+    steps:
+      - uses: docker-build
+        with:
+          image: ${{ params.image }}
+          tags: ${{ commit.short }}
+          push: false
+      - name: Scan image before pushing
+        uses: trivy
+        with:
+          scan_type: image
+          target: ${{ params.image }}:${{ commit.short }}
+          severity: CRITICAL
+          ignore_unfixed: true
+      - uses: docker-build
+        with:
+          image: ${{ params.image }}
+          tags: ${{ commit.short }},latest
+          push: true
+          registry: docker.io
+          username: ${{ secrets.REGISTRY_USER }}
+          password: ${{ secrets.REGISTRY_TOKEN }}
+      - echo "tag=${{ commit.short }}" >> "$GOOSE_OUTPUT"
+
+  staging:
+    stage: Deploy
+    needs: image
+    if: params.skip_staging != 'true'
+    checkout: false
+    steps:
+      - uses: ssh
+        with:
+          host: ${{ secrets.STAGING_HOST }}
+          user: deploy
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          fingerprint: ${{ secrets.HOST_FINGERPRINT }}
+          env:
+            IMAGE: ${{ params.image }}
+            TAG: ${{ needs.image.outputs.tag }}
+          script: |
+            cd /srv/app
+            docker compose pull
+            docker compose up -d --remove-orphans
+            for i in $(seq 1 20); do curl -fs http://127.0.0.1:8080/health && exit 0; sleep 3; done
+            docker compose logs --tail 100; exit 1
+
+  production:
+    stage: Deploy
+    needs: [image, staging]
+    # Runs when the image was pushed and staging either succeeded or was skipped on purpose.
+    if: always() && needs.image.status == 'success' && (needs.staging.status == 'success' || params.skip_staging == 'true')
+    approval:
+      message: Deploy this build to production?
+      approvers: [maintainer]
+      timeout: 24h
+    checkout: false
+    steps:
+      - uses: ssh
+        with:
+          host: ${{ secrets.PROD_HOSTS }}
+          user: deploy
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          fingerprint: ${{ secrets.HOST_FINGERPRINT }}
+          env:
+            IMAGE: ${{ params.image }}
+            TAG: ${{ needs.image.outputs.tag }}
+          script: |
+            cd /srv/app
+            docker compose pull
+            docker compose up -d --remove-orphans
+            for i in $(seq 1 20); do curl -fs http://127.0.0.1:8080/health && exit 0; sleep 3; done
+            docker compose logs --tail 100; exit 1
+      - uses: slack
+        if: success()
+        with:
+          webhook: ${{ secrets.SLACK_WEBHOOK }}
+          message: ":rocket: ${{ pipeline.name }} ${{ needs.image.outputs.tag }} is live in production"

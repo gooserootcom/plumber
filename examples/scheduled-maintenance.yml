@@ -1,0 +1,101 @@
+# Scheduled tasks: a nightly database backup, a weekly disk/cleanup job on the servers and a
+# Monday-morning report, all driven by cron triggers. Can also be started by hand.
+#
+#   goose validate examples/scheduled-maintenance.yml
+#
+# Required secrets (Settings → Secrets):
+#   DB_HOST / DB_PASSWORD     database to back up
+#   OPS_SSH_KEY               SSH key for the ops user on the servers
+#   OPS_HOSTS                 servers to clean up, comma separated
+#   REPORT_WEBHOOK            Slack webhook for the weekly report
+# Cron runs on the server's time zone. Jobs that don't need the repository set checkout: false.
+name: scheduled-maintenance
+
+on:
+  cron:
+    - "0 2 * * *"      # nightly 02:00 → backup
+    - "0 4 * * 0"      # Sunday 04:00 → backup + cleanup
+    - "0 8 * * 1"      # Monday 08:00 → backup + report
+  manual: true
+
+params:
+  - name: task
+    type: choice
+    options: [auto, backup, cleanup, report, all]
+    description: auto = decide from the day of the week
+
+concurrency: 1
+
+notify:
+  - slack: ${{ secrets.REPORT_WEBHOOK }}
+    on: [failure, fixed]
+
+jobs:
+  plan:
+    checkout: false
+    steps:
+      - name: Decide which tasks run
+        run: |
+          task="${{ params.task }}"
+          if [ -z "$task" ]; then task=auto; fi
+          dow=$(date +%u)   # 1 = Monday … 7 = Sunday
+          backup=true; cleanup=false; report=false
+          case "$task" in
+            all) cleanup=true; report=true ;;
+            backup) ;;
+            cleanup) backup=false; cleanup=true ;;
+            report) backup=false; report=true ;;
+            auto)
+              if [ "$dow" = 7 ]; then cleanup=true; fi
+              if [ "$dow" = 1 ]; then report=true; fi ;;
+          esac
+          echo "backup=$backup" >> "$GOOSE_OUTPUT"
+          echo "cleanup=$cleanup" >> "$GOOSE_OUTPUT"
+          echo "report=$report" >> "$GOOSE_OUTPUT"
+          echo "backup=$backup cleanup=$cleanup report=$report"
+
+  backup:
+    needs: plan
+    if: needs.plan.outputs.backup == 'true'
+    image: postgres:16
+    checkout: false
+    retry: 1
+    timeout: 1h
+    env:
+      PGPASSWORD: ${{ secrets.DB_PASSWORD }}
+    steps:
+      - name: Dump the database
+        run: |
+          mkdir -p backups
+          file="backups/app-$(date +%Y%m%d-%H%M).sql.gz"
+          pg_dump -h "${{ secrets.DB_HOST }}" -U postgres app | gzip > "$file"
+          ls -lh "$file"
+          test "$(stat -c %s "$file")" -gt 1000
+    artifacts: [backups/*.sql.gz]
+
+  cleanup:
+    needs: plan
+    if: needs.plan.outputs.cleanup == 'true'
+    checkout: false
+    steps:
+      - uses: ssh
+        with:
+          host: ${{ secrets.OPS_HOSTS }}
+          user: ops
+          key: ${{ secrets.OPS_SSH_KEY }}
+          script: |
+            df -h /
+            docker system prune -af --filter "until=168h"
+            sudo journalctl --vacuum-time=14d
+            find /srv/app/releases -mindepth 1 -maxdepth 1 -type d -mtime +30 -exec rm -rf {} +
+            df -h /
+
+  report:
+    needs: [plan, backup]
+    if: always() && needs.plan.outputs.report == 'true'
+    checkout: false
+    steps:
+      - uses: slack
+        with:
+          webhook: ${{ secrets.REPORT_WEBHOOK }}
+          message: "Weekly ops report: backup ${{ needs.backup.status }}, run #${{ run.number }}"

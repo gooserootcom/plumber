@@ -1,0 +1,100 @@
+# Infrastructure as code: Terraform plans on every change under infra/, applies to the chosen
+# environment only after approval (and only when the plan has changes), then Ansible
+# configures the servers Terraform created.
+#
+#   goose validate examples/infrastructure.yml
+#
+# Required secrets (Settings → Secrets):
+#   AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY   cloud credentials for Terraform
+#   DEPLOY_SSH_KEY                              SSH key Ansible uses on the servers
+#
+# Layout: infra/ (Terraform, with an output "inventory" listing hosts, comma separated)
+#         infra/env/staging.tfvars, infra/env/production.tfvars
+#         ansible/site.yml (playbook), ansible/requirements.yml (roles)
+# The apply job re-plans in its own workspace, so apply what the approver reviewed by pinning
+# provider and module versions (and a remote state backend with locking).
+# terraform and ansible use the tools on the agent if installed, otherwise the
+# hashicorp/terraform and alpine/ansible images (the agent then needs Docker).
+name: infrastructure
+
+on:
+  push: { branches: [main], paths: ["infra/**", "ansible/**"] }
+  pull_request: { paths: ["infra/**"] }
+  manual: true
+
+params:
+  - name: environment
+    type: choice
+    options: [staging, production]
+    description: Terraform workspace / environment
+  - name: destroy
+    type: bool
+    default: "false"
+    description: Plan and apply a destroy instead
+
+concurrency: 1
+
+env:
+  AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+  AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+  AWS_REGION: eu-west-1
+
+jobs:
+  validate:
+    steps:
+      - uses: terraform
+        with: { command: fmt, dir: infra }
+      - uses: terraform
+        with: { command: validate, dir: infra }
+      - name: IaC misconfiguration scan
+        uses: trivy
+        with: { scan_type: config, target: infra, severity: HIGH,CRITICAL }
+
+  plan:
+    needs: validate
+    steps:
+      - uses: terraform
+        with:
+          command: plan
+          dir: infra
+          workspace: ${{ params.environment }}
+          var_files: env/${{ params.environment }}.tfvars
+          destroy: ${{ params.destroy }}
+
+  apply:
+    needs: plan
+    if: event != 'pull_request' && needs.plan.outputs.has_changes == 'true'
+    approval:
+      message: Apply the Terraform plan? Review tfplan.txt in the plan job's artifacts first.
+      approvers: [maintainer]
+    steps:
+      - uses: terraform
+        if: params.destroy != 'true'
+        with:
+          command: apply
+          dir: infra
+          workspace: ${{ params.environment }}
+          var_files: env/${{ params.environment }}.tfvars
+      - uses: terraform
+        if: params.destroy == 'true'
+        with:
+          command: destroy
+          dir: infra
+          workspace: ${{ params.environment }}
+          var_files: env/${{ params.environment }}.tfvars
+
+  configure:
+    needs: apply
+    if: params.destroy != 'true'
+    steps:
+      - uses: ansible
+        with:
+          playbook: ansible/site.yml
+          requirements: ansible/requirements.yml
+          inventory: ${{ needs.apply.outputs.inventory }}
+          user: ubuntu
+          private_key: ${{ secrets.DEPLOY_SSH_KEY }}
+          become: true
+          extra_vars:
+            environment: ${{ params.environment }}
+            release: ${{ commit.short }}

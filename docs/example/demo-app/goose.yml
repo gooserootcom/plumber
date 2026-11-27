@@ -1,0 +1,52 @@
+# Walkthrough pipeline from docs/USAGE.md: lint, a test matrix with JUnit reports,
+# a packaged artifact with an output, and a deploy job behind an approval gate.
+name: demo-app
+
+on:
+  manual: true
+  push: { branches: [main] }
+
+params:
+  - name: environment
+    type: choice
+    options: [staging, production]
+    default: staging
+    description: Where the deploy job ships to
+
+env:
+  APP: demo-app
+
+jobs:
+  lint:
+    steps:
+      - name: Shell syntax check
+        run: bash -n src/calc.sh tests/run.sh && echo "lint ok"
+
+  test:
+    needs: [lint]
+    matrix:
+      suite: [fast, full]
+    env:
+      SUITE: ${{ matrix.suite }}
+    steps:
+      - name: Unit tests
+        run: bash tests/run.sh
+    tests: [reports/*.xml]
+
+  build:
+    needs: [test]
+    steps:
+      - name: Package
+        run: |
+          mkdir -p dist
+          tar czf dist/$APP.tgz src
+          ls -l dist
+          echo "version=1.0.${{ run.number }}" >> $GOOSE_OUTPUT
+    artifacts: [dist/**]
+
+  deploy:
+    needs: [build]
+    approval:
+      message: Ship this build?
+    steps:
+      - echo "Deploying $APP ${{ needs.build.outputs.version }} to ${{ params.environment }}"
