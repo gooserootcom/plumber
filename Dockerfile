@@ -22,7 +22,7 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
 
 # ---- runtime: git + docker CLI so jobs can clone and use containers ----
 FROM alpine:3.20
-RUN apk add --no-cache git openssh-client bash ca-certificates docker-cli tzdata
+RUN apk add --no-cache git openssh-client bash ca-certificates docker-cli docker-cli-buildx tzdata
 COPY --from=go /goose /usr/local/bin/goose
 ENV GOOSE_DATA=/data
 VOLUME /data

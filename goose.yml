@@ -1,0 +1,120 @@
+# Plumber builds itself: test, then build the image and push it to Docker Hub.
+#
+# Runs on every push to main, on version tags (v1.2.3), or manually.
+#
+# Setup in Plumber:
+#   Secret  DOCKERHUB_TOKEN   Docker Hub access token, Read & Write scope
+#                             (hub.docker.com → Account settings → Personal access tokens)
+#   Params  dockerhub_username / namespace / platforms (defaults below)
+#
+# Tags pushed to docker.io/<namespace>/plumber:
+#   sha-<short sha>   always
+#   <branch>          on branch pushes
+#   latest            on main
+#   1.2.3, 1.2        on tag v1.2.3
+#
+# The agent needs Docker with buildx (Docker Engine 23+).
+name: plumber-image
+
+on:
+  push: { branches: [main] }
+  tag: { branches: ["v*"] }       # tag name patterns
+  manual: true
+
+params:
+  - name: dockerhub_username
+    type: string
+    default: ntoric
+    description: Docker Hub account used to log in
+  - name: namespace
+    type: string
+    default: ""
+    description: Docker Hub user/org to push to (defaults to dockerhub_username)
+  - name: platforms
+    type: string
+    default: linux/amd64
+    description: Comma-separated platforms, e.g. linux/amd64,linux/arm64
+
+cancel_previous: true
+
+jobs:
+  test:
+    name: Go tests
+    image: golang:1.26-alpine
+    timeout: 20m
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - name: Vet
+        run: go vet ./...
+      - name: Test
+        run: go test ./...
+
+  build-and-push:
+    name: Build & push plumber image
+    needs: test
+    timeout: 45m
+    env:
+      DOCKERHUB_USERNAME: ${{ params.dockerhub_username }}
+      DOCKERHUB_NAMESPACE: ${{ params.namespace }}
+      DOCKER_PLATFORMS: ${{ params.platforms }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+    steps:
+      - name: Check configuration
+        run: |
+          missing=0
+          [ -n "$DOCKERHUB_USERNAME" ] || { echo "error: param dockerhub_username is not set"; missing=1; }
+          [ -n "$DOCKERHUB_TOKEN" ]    || { echo "error: secret DOCKERHUB_TOKEN is not set"; missing=1; }
+          exit $missing
+
+      - name: Compute image tags
+        run: |
+          ns="${DOCKERHUB_NAMESPACE:-$DOCKERHUB_USERNAME}"
+          image="docker.io/$ns/plumber"
+          tags="$image:sha-$(printf '%s' "$GOOSE_COMMIT" | cut -c1-7)"
+          case "$GOOSE_TAG" in
+            v[0-9]*)
+              v="${GOOSE_TAG#v}"
+              tags="$tags $image:$v $image:${v%.*}" ;;
+          esac
+          if [ -z "$GOOSE_TAG" ] && [ -n "$GOOSE_BRANCH" ]; then
+            tags="$tags $image:$(printf '%s' "$GOOSE_BRANCH" | tr -c 'A-Za-z0-9_.-' '-' | cut -c1-128)"
+          fi
+          [ "$GOOSE_BRANCH" = "main" ] && tags="$tags $image:latest"
+          echo "IMAGE=$image" >> "$GOOSE_ENV"
+          echo "TAGS=$tags"   >> "$GOOSE_ENV"
+          echo "tags=$tags"   >> "$GOOSE_OUTPUT"
+          echo "Tags: $tags"
+
+      - name: Set up QEMU (multi-arch only)
+        if: contains(env.DOCKER_PLATFORMS, ',')
+        run: docker run --rm --privileged tonistiigi/binfmt --install all
+
+      - name: Set up Docker Buildx
+        run: |
+          docker buildx inspect goose-builder >/dev/null 2>&1 \
+            || docker buildx create --name goose-builder --driver docker-container
+          docker buildx use goose-builder
+
+      - name: Log in to Docker Hub
+        run: printf '%s' "$DOCKERHUB_TOKEN" | docker login docker.io --username "$DOCKERHUB_USERNAME" --password-stdin
+
+      - name: Build and push
+        retry: 1
+        run: |
+          set --
+          for t in $TAGS; do set -- "$@" --tag "$t"; done
+          docker buildx build . \
+            --platform "$DOCKER_PLATFORMS" \
+            "$@" \
+            --label "org.opencontainers.image.title=plumber" \
+            --label "org.opencontainers.image.source=https://github.com/gooserootcom/plumber" \
+            --label "org.opencontainers.image.revision=$GOOSE_COMMIT" \
+            --label "org.opencontainers.image.created=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --cache-from "type=registry,ref=$IMAGE:buildcache" \
+            --cache-to "type=registry,ref=$IMAGE:buildcache,mode=max" \
+            --push
+
+      - name: Log out
+        if: always()
+        run: docker logout docker.io || true
