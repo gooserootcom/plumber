@@ -15,7 +15,8 @@ covers setup, creating the pipeline, running it, approving the deploy and readin
 - [6. Triggers and webhooks](#6-triggers-and-webhooks)
 - [7. Agents, secrets, plugins and settings](#7-agents-secrets-plugins-and-settings)
 - [8. The command line](#8-the-command-line)
-- [9. Troubleshooting](#9-troubleshooting)
+- [9. AI assistants (MCP)](#9-ai-assistants-mcp)
+- [10. Troubleshooting](#10-troubleshooting)
 
 ---
 
@@ -479,6 +480,7 @@ goose agent    --server URL --token TOKEN [--name N] [--labels a,b] [--capacity 
 goose run      [goose.yml] [--job ID] [--param k=v]       # run locally, no server needed
 goose validate [goose.yml]                                # check syntax and the job graph
 goose import   Jenkinsfile > goose.yml                    # convert a declarative Jenkinsfile
+goose mcp      --server URL [--token TOKEN]               # MCP stdio bridge for AI assistants
 goose version
 ```
 
@@ -486,7 +488,49 @@ goose version
 
 ---
 
-## 9. Troubleshooting
+## 9. AI assistants (MCP)
+
+Plumber includes a [Model Context Protocol](https://modelcontextprotocol.io) server, so AI
+assistants such as Claude Code, Claude Desktop, Cursor, VS Code Copilot and Goosebot chat bots
+can operate it. They can list and run pipelines, wait for runs, explain failures from logs and test
+results, approve gates, and write, validate and save `goose.yml`.
+
+1. Create an API token under **Profile → API tokens**. For automation, create it as a dedicated
+   user (for example `ai-bot`). The assistant gets that user's role: **viewer** to read and
+   diagnose, **developer** to also run and approve, **maintainer** to also edit pipelines and
+   secrets.
+2. Connect the client:
+
+   ```bash
+   # Clients with HTTP support (Claude Code shown)
+   claude mcp add --transport http plumber https://ci.example.com/mcp \
+     --header "Authorization: Bearer $GOOSE_TOKEN"
+   ```
+
+   ```json
+   // Clients that only start local commands (Claude Desktop shown): claude_desktop_config.json
+   {
+     "mcpServers": {
+       "plumber": {
+         "command": "/usr/local/bin/goose",
+         "args": ["mcp", "--server", "https://ci.example.com"],
+         "env": { "GOOSE_TOKEN": "gct_…" }
+       }
+     }
+   }
+   ```
+
+3. Ask *"use Plumber's whoami tool"* to check the connection. Then try *"why did the last run of
+   the backend pipeline fail?"*
+
+All tool calls go through the same role checks and audit log as the REST API, and secret values are
+never returned. The in-app **Docs** cover the setup for every client, the full tool list, reverse
+proxy timeouts and troubleshooting. See *AI assistants (MCP)* and *Connecting AI assistants* under
+Integrations ([`guide/mcp.md`](guide/mcp.md), [`guide/mcp-connect.md`](guide/mcp-connect.md)).
+
+---
+
+## 10. Troubleshooting
 
 | Symptom | Check |
 |---|---|

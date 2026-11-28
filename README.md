@@ -59,6 +59,7 @@ the description. `go test ./examples` checks that every example validates.
 | **Triggers** | Webhooks from GitHub, GitLab, Gitea and Bitbucket (signature-verified, branch/path/tag filters, `[skip ci]`), generic webhook, cron, SCM polling, upstream pipelines, manual, API tokens, re-run |
 | **Agents** | Built-in agent plus remote agents (`goose agent`) that connect outbound; label routing via `runs_on`, capacity, leases with auto-requeue |
 | **Security** | Users with viewer/developer/maintainer/admin roles, API tokens, AES-256-GCM secrets or Vault / AWS Secrets Manager / GCP Secret Manager references, masked in logs (also base64 and per line), CSRF guard, audit log |
+| **AI / MCP** | Built-in Model Context Protocol server (`/mcp`, or `goose mcp` for stdio clients): AI assistants run and diagnose pipelines, wait on runs, approve gates and write goose.yml, scoped to the API token's role. See [docs/guide/mcp.md](docs/guide/mcp.md) |
 | **Ops** | Dashboard, **commit statuses on PRs** (GitHub, GitLab, Gitea, Bitbucket; usable as a required check), notifications (Slack/webhook/email on failure/fixed/…), status badges, Prometheus `/api/metrics`, retention pruning, `concurrency` and `cancel_previous` |
 | **Plugins** | Built-ins (`checkout`, `docker-build`, `junit`, `upload-artifact`, `slack`, `http`, `ssh`, `terraform`, `ansible`, `sonarqube`, `trivy`), custom manifest plugins (script, image or Jenkins snippet), Jenkins plugins |
 

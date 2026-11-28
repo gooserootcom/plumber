@@ -12,6 +12,7 @@ goose agent    --server URL --token TOKEN [--name N] [--labels a,b] [--capacity 
 goose run      [goose.yml] [--job ID] [--param k=v]... [--branch NAME] [--keep]
 goose validate [goose.yml]
 goose import   Jenkinsfile > goose.yml
+goose mcp      [--server URL] [--token TOKEN]
 goose version
 ```
 
@@ -22,6 +23,7 @@ goose version
 | `run` | Run a pipeline locally, no server needed | [Run pipelines locally](/docs/local-runs) |
 | `validate` | Check syntax and the job graph | [The goose.yml file](/docs/pipeline-file) |
 | `import` | Convert a declarative Jenkinsfile | [Jenkins bridge](/docs/jenkins) |
+| `mcp` | Stdio bridge to the server's MCP endpoint for AI assistants (`GOOSE_SERVER`, `GOOSE_TOKEN`) | [AI assistants (MCP)](/docs/mcp) |
 
 Most flags also read an environment variable (`GOOSE_ADDR`, `GOOSE_DATA`, `GOOSE_URL`,
 `GOOSE_SERVER`, `GOOSE_AGENT_TOKEN`…); see [Deploying Plumber](/docs/deployment#configuration).

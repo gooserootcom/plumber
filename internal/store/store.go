@@ -263,6 +263,15 @@ func (t NullTime) MarshalJSON() ([]byte, error) {
 	return json.Marshal(t.Time.UTC())
 }
 
+func (t *NullTime) UnmarshalJSON(b []byte) error {
+	if string(b) == "null" {
+		*t = NullTime{}
+		return nil
+	}
+	t.Valid = true
+	return json.Unmarshal(b, &t.Time)
+}
+
 // Ptr returns a pointer or nil.
 func (t NullTime) Ptr() *time.Time {
 	if !t.Valid {

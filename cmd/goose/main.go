@@ -5,6 +5,7 @@
 //	goose run [goose.yml]            run a pipeline locally, no server needed
 //	goose validate [goose.yml]       validate a pipeline file
 //	goose import Jenkinsfile         convert a declarative Jenkinsfile to goose.yml
+//	goose mcp --server URL --token T     MCP stdio bridge for AI assistants
 package main
 
 import (
@@ -53,6 +54,8 @@ func main() {
 		err = validateCmd(os.Args[2:])
 	case "import":
 		err = importCmd(os.Args[2:])
+	case "mcp":
+		err = mcpCmd(os.Args[2:])
 	case "version", "--version", "-v":
 		fmt.Println("goose", version, runtime.GOOS+"/"+runtime.GOARCH)
 	case "help", "-h", "--help":
@@ -77,6 +80,7 @@ Usage:
   goose run      [goose.yml] [--job ID] [--param k=v]
   goose validate [goose.yml]
   goose import   Jenkinsfile > goose.yml
+  goose mcp      [--server URL] --token TOKEN   (MCP stdio bridge for AI assistants)
   goose version
 `)
 }

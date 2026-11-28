@@ -9,6 +9,9 @@ summary: New features and notable fixes, newest first.
 
 ### New
 
+- **AI assistants over MCP.** A built-in Model Context Protocol server at `/mcp` (and `goose mcp`
+  for stdio clients) lets Claude, Cursor, VS Code and other agents run pipelines, diagnose failures
+  from logs, approve gates and edit goose.yml, within the token owner's role. → [AI assistants (MCP)](/docs/mcp)
 - **Parallel steps.** Run several steps of one job at the same time in its shared workspace, with
   optional `fail_fast`. Each step keeps its own log section. → [Parallel steps](/docs/parallel-steps)
 - **Schedules with timezones.** `on.timezone` and per-entry `timezone`, plus `branch` and `params`

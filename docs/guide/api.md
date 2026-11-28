@@ -31,6 +31,9 @@ Everything the UI does goes through a JSON API under `/api`. Authenticate with a
 `GET /api/events` is a server-sent events stream of run and job changes, and
 `GET /api/jobs/{id}/stream` streams one job's log live.
 
+For AI assistants and agents, `POST /mcp` offers the same operations as Model Context Protocol
+tools. See [AI assistants (MCP)](/docs/mcp).
+
 ## Webhooks and badges
 
 These live outside `/api` and need no token:

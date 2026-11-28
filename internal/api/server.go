@@ -27,6 +27,8 @@ type Server struct {
 	Log     *slog.Logger
 	Version string
 	UI      fs.FS // built web UI (may be nil in dev)
+
+	router http.Handler // set by Handler; MCP tools call REST routes through it
 }
 
 type ctxKey int
@@ -43,6 +45,11 @@ func (s *Server) Handler() http.Handler {
 	r.Get("/healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })
 	r.Get("/badge/{name}.svg", s.badge)
 	r.Post("/hooks/{id}", s.webhook)
+
+	// Model Context Protocol endpoint for AI assistants (see mcp.go).
+	r.With(middleware.NoCache, mcpBearer, s.authenticate).Post("/mcp", s.mcp)
+	r.Get("/mcp", mcpMethodNotAllowed)
+	r.Delete("/mcp", mcpMethodNotAllowed)
 
 	r.Route("/api", func(r chi.Router) {
 		r.Use(middleware.NoCache)
@@ -157,6 +164,7 @@ func (s *Server) Handler() http.Handler {
 	if s.UI != nil {
 		r.Handle("/*", spaHandler(s.UI))
 	}
+	s.router = r
 	return r
 }
 
