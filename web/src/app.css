@@ -239,6 +239,13 @@ a { color: inherit; }
   padding: calc(16px + env(safe-area-inset-top, 0px)) 20px calc(16px + env(safe-area-inset-bottom, 0px)); }
 .g-cfg.is-full > .g-dz { flex: 1; min-height: 0; grid-template-rows: minmax(0, 1fr); }
 .g-cfg.is-full .g-dz__inspector { max-height: none; overflow: hidden; }
+/* Stacked (narrow) layout: let the designer grow to its content so the fullscreen container scrolls,
+   instead of clamping it to the viewport and clipping the inspector. */
+@media (max-width: 1100px) {
+  .g-cfg.is-full { overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+  .g-cfg.is-full > .g-dz { flex: none; grid-template-rows: none; }
+  .g-cfg.is-full .g-dz__fieldset { overflow: visible; flex: none; }
+}
 
 /* ---------- visual pipeline designer ---------- */
 .g-dz { display: grid; grid-template-columns: minmax(0, 1fr) 380px; border: 1px solid var(--line-strong); border-radius: var(--radius-md); overflow: hidden; background: var(--surface-2); min-height: 560px; }

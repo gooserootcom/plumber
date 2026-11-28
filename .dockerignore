@@ -7,6 +7,8 @@
 !examples/
 !docs/example/embed.go
 !docs/example/*/goose.yml
+!docs/guide/*.go
+!docs/guide/*.md
 !web/
 
 # Built or installed inside the image, never copied from the host.
