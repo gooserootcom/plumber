@@ -78,9 +78,21 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 
 var settingKeys = []string{"server.url", "retention.runs", "smtp.host", "smtp.port", "smtp.user", "smtp.from", "ui.banner"}
 
+func isStorageSetting(k string) bool {
+	for _, x := range engine.StorageSettingKeys {
+		if x == k {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{}
 	for _, k := range settingKeys {
+		out[k] = s.S.Setting(r.Context(), k)
+	}
+	for _, k := range engine.StorageSettingKeys {
 		out[k] = s.S.Setting(r.Context(), k)
 	}
 	out["smtp.password_set"] = s.S.Setting(r.Context(), "smtp.password") != ""
@@ -105,6 +117,14 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 				enc, _ := s.E.Box.Seal(v)
 				_ = s.S.SetSetting(r.Context(), k, enc)
 			}
+		case isStorageSetting(k):
+			if v = strings.TrimSpace(v); v != "" {
+				if f, err := strconv.ParseFloat(v, 64); err != nil || f < 0 {
+					httpError(w, 400, k+" must be a non-negative number")
+					return
+				}
+			}
+			_ = s.S.SetSetting(r.Context(), k, v)
 		case k == "retention.runs":
 			if n, err := strconv.Atoi(v); err != nil || n < 0 {
 				httpError(w, 400, "retention.runs must be a non-negative number")

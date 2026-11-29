@@ -69,7 +69,7 @@ var migrations = []string{
 		repo_url TEXT NOT NULL DEFAULT '',
 		branch TEXT NOT NULL DEFAULT 'main',
 		config_source TEXT NOT NULL DEFAULT 'inline',
-		config_path TEXT NOT NULL DEFAULT 'goose.yml',
+		config_path TEXT NOT NULL DEFAULT '.plumber/plumber.yml',
 		config TEXT NOT NULL DEFAULT '',
 		credential TEXT NOT NULL DEFAULT '',
 		webhook_secret TEXT NOT NULL DEFAULT '',
@@ -220,6 +220,17 @@ var migrations = []string{
 		created_by TEXT NOT NULL DEFAULT '',
 		created_at TIMESTAMP NOT NULL,
 		PRIMARY KEY(pipeline_id, suite, name)
+	);`,
+	// plain (non-secret) configuration variables, read as ${{ vars.NAME }}
+	`CREATE TABLE variables (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		name TEXT NOT NULL,
+		pipeline_id INTEGER NOT NULL DEFAULT 0,
+		value TEXT NOT NULL DEFAULT '',
+		description TEXT NOT NULL DEFAULT '',
+		updated_by TEXT NOT NULL DEFAULT '',
+		updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+		UNIQUE(name, pipeline_id)
 	);`,
 }
 

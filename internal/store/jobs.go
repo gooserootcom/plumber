@@ -321,3 +321,52 @@ func (s *Store) RunTests(ctx context.Context, runID int64) ([]TestCase, error) {
 	}
 	return out, rows.Err()
 }
+
+// ArtifactUsage returns the number and total size of stored artifacts.
+func (s *Store) ArtifactUsage(ctx context.Context) (count int, bytes int64, err error) {
+	err = s.DB.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(size),0) FROM artifacts`).Scan(&count, &bytes)
+	return
+}
+
+// PruneArtifacts deletes artifact rows of finished runs that are older than before (when set),
+// then the oldest ones until the total size is at most capBytes (when > 0). It returns the deleted
+// rows so the caller can remove their files. Runs and logs are kept.
+func (s *Store) PruneArtifacts(ctx context.Context, before time.Time, capBytes int64) ([]Artifact, error) {
+	var total int64
+	if err := s.DB.QueryRowContext(ctx, `SELECT COALESCE(SUM(size),0) FROM artifacts`).Scan(&total); err != nil {
+		return nil, err
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT a.id,a.run_id,a.job_id,a.path,a.size,a.created_at FROM artifacts a
+		JOIN runs r ON r.id=a.run_id WHERE r.status IN ('success','failed','cancelled') ORDER BY a.id`)
+	if err != nil {
+		return nil, err
+	}
+	var del []Artifact
+	for rows.Next() {
+		var a Artifact
+		if err := rows.Scan(&a.ID, &a.RunID, &a.JobID, &a.Path, &a.Size, &a.CreatedAt); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		old := !before.IsZero() && a.CreatedAt.Before(before)
+		over := capBytes > 0 && total > capBytes
+		if !old && !over {
+			if before.IsZero() {
+				break // oldest first: nothing later is over the cap either
+			}
+			continue
+		}
+		total -= a.Size
+		del = append(del, a)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for _, a := range del {
+		if _, err := s.DB.ExecContext(ctx, `DELETE FROM artifacts WHERE id=?`, a.ID); err != nil {
+			return nil, err
+		}
+	}
+	return del, nil
+}

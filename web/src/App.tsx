@@ -13,6 +13,7 @@ const RunDetail = lazy(() => import('./pages/RunDetail'))
 const Runs = lazy(() => import('./pages/Runs'))
 const Agents = lazy(() => import('./pages/Agents'))
 const Secrets = lazy(() => import('./pages/Secrets'))
+const Variables = lazy(() => import('./pages/Variables'))
 const Plugins = lazy(() => import('./pages/Plugins'))
 const Settings = lazy(() => import('./pages/Settings'))
 const Profile = lazy(() => import('./pages/Profile'))
@@ -79,6 +80,7 @@ export default function App() {
                 <Route path="/runs/:id" element={<RunDetail />} />
                 <Route path="/agents" element={<Agents />} />
                 <Route path="/secrets" element={<Secrets />} />
+                <Route path="/variables" element={<Variables />} />
                 <Route path="/plugins/*" element={<Plugins />} />
                 <Route path="/settings/*" element={<Settings />} />
                 <Route path="/profile" element={<Profile />} />
@@ -128,6 +130,7 @@ function Shell({ children }: { children: React.ReactNode }) {
   const manage: NavItem[] = [
     { to: '/plugins', label: 'Plugins', icon: 'layers', role: 'maintainer' },
     { to: '/secrets', label: 'Secrets', icon: 'lock', role: 'maintainer' },
+    { to: '/variables', label: 'Variables', icon: 'box', role: 'maintainer' },
     { to: '/settings', label: 'Settings', icon: 'settings', role: 'admin' },
     { to: '/docs', label: 'Docs', icon: 'file' },
     { to: '/appearance', label: 'Appearance', icon: 'palette' },

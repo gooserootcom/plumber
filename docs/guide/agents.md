@@ -65,4 +65,6 @@ report back.
 ## Workspaces
 
 Each job gets a fresh directory under the agent's work directory, deleted when the job ends.
-[Caches](/docs/caching-artifacts) live in the same work directory, per pipeline.
+[Caches](/docs/caching-artifacts) live in the same work directory, per pipeline. Agents clean
+unused caches, leftover workspaces and old Docker images every hour, using the policy set on the
+server. See [Storage & cleanup](/docs/storage).

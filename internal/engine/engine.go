@@ -52,6 +52,8 @@ type Engine struct {
 	evalMu sync.Mutex
 
 	status statusReporter
+
+	stor storageState // disk housekeeping state (see storage.go)
 }
 
 // New creates an engine.
@@ -180,33 +182,40 @@ func (e *Engine) requeueOrFail(ctx context.Context, j *store.Job, reason string)
 	e.Logs.Publish(logs.Event{Type: "job", RunID: j.RunID, JobID: j.ID})
 }
 
-// janitor prunes old runs and their files.
+// janitor prunes old runs and their files, then runs storage housekeeping.
 func (e *Engine) janitor(ctx context.Context) {
 	t := time.NewTicker(time.Hour)
 	defer t.Stop()
+	first := time.After(janitorFirstPassWait)
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-first:
 		case <-t.C:
 		}
 		e.Store.PurgeSessions(ctx)
-		keep := 200
-		fmt.Sscanf(e.Store.Setting(ctx, "retention.runs"), "%d", &keep)
-		if keep < 1 {
-			continue
-		}
-		// Collect job ids first so their logs can be deleted with the run.
-		ids, err := e.Store.PruneRuns(ctx, keep)
-		if err != nil {
-			e.Log.Warn("prune runs", "err", err)
-			continue
-		}
-		for _, id := range ids {
-			_ = os.RemoveAll(e.ArtifactDir(id))
-		}
-		e.cleanOrphanLogs(ctx)
+		e.pruneRuns(ctx)
+		e.housekeep(ctx)
 	}
+}
+
+func (e *Engine) pruneRuns(ctx context.Context) {
+	keep := 200
+	fmt.Sscanf(e.Store.Setting(ctx, "retention.runs"), "%d", &keep)
+	if keep < 1 {
+		return
+	}
+	// Collect job ids first so their logs can be deleted with the run.
+	ids, err := e.Store.PruneRuns(ctx, keep)
+	if err != nil {
+		e.Log.Warn("prune runs", "err", err)
+		return
+	}
+	for _, id := range ids {
+		_ = os.RemoveAll(e.ArtifactDir(id))
+	}
+	e.cleanOrphanLogs(ctx)
 }
 
 func (e *Engine) cleanOrphanLogs(ctx context.Context) {

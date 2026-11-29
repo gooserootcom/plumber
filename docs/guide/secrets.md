@@ -65,6 +65,9 @@ curl -X POST https://ci.example.com/api/secrets -H "Authorization: Bearer $GOOSE
   -d '{"name":"DB_PASSWORD","provider":"vault","ref":"secret/myapp#password"}'
 ```
 
+For non-sensitive settings (regions, hostnames, flags) use [variables](/docs/variables) instead:
+they're visible in the UI and not masked.
+
 ## Local runs
 
 `goose run` reads secrets from `GOOSE_SECRET_<NAME>` environment variables. See

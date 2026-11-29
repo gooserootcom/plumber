@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"goosecicd/internal/runner"
@@ -133,18 +134,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	log.Info("agent connected", "server", a.cfg.Server, "name", a.cfg.Name, "capacity", a.cfg.Capacity)
 	r := &runner.Runner{WorkDir: a.cfg.WorkDir, Agent: a.cfg.Name}
 	slots := make(chan struct{}, a.cfg.Capacity)
-	go func() {
-		t := time.NewTicker(20 * time.Second)
-		defer t.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-t.C:
-				_, _ = a.req(ctx, http.MethodPost, "/api/agent/heartbeat", nil, "", nil)
-			}
-		}
-	}()
+	go a.heartbeatLoop(ctx, r)
 	backoff := time.Second
 	for {
 		select {
@@ -181,6 +171,80 @@ func (a *Agent) Run(ctx context.Context) error {
 			r.Execute(ctx, &as, &httpReporter{a: a})
 			log.Info("job finished", "job", as.Key)
 		}(as)
+	}
+}
+
+// heartbeatLoop keeps the agent online and does disk housekeeping: it reports storage usage,
+// applies the server's policy hourly and runs manual cleans the server asks for.
+func (a *Agent) heartbeatLoop(ctx context.Context, r *runner.Runner) {
+	log := a.cfg.Log
+	var (
+		mu                  sync.Mutex
+		report              *runner.StorageReport
+		lastClean, lastAuto *runner.CleanResult
+	)
+	var policy *runner.Policy // nil until a server that supports housekeeping replies
+	cleaning := ""
+	nextAuto := time.Now().Add(5 * time.Minute)
+	nextReport := time.Now()
+	t := time.NewTicker(20 * time.Second)
+	defer t.Stop()
+	for {
+		if time.Now().After(nextReport) {
+			nextReport = time.Now().Add(15 * time.Minute)
+			go func() {
+				rep := r.Storage(ctx)
+				mu.Lock()
+				report = &rep
+				mu.Unlock()
+			}()
+		}
+		mu.Lock()
+		in := map[string]any{"storage": report, "clean": lastClean, "housekeep": lastAuto}
+		mu.Unlock()
+		var out struct {
+			Housekeeping *runner.Policy       `json:"housekeeping"`
+			Clean        *runner.CleanOptions `json:"clean"`
+		}
+		if err := a.jsonReq(ctx, http.MethodPost, "/api/agent/heartbeat", in, &out); err == nil {
+			if out.Housekeeping != nil {
+				policy = out.Housekeeping
+			}
+			mu.Lock()
+			done := lastClean != nil && out.Clean != nil && lastClean.ID == out.Clean.ID
+			mu.Unlock()
+			if c := out.Clean; c != nil && c.ID != "" && c.ID != cleaning && !done {
+				cleaning = c.ID
+				log.Info("cleaning storage on request from the server")
+				go func(o runner.CleanOptions) {
+					res := r.Clean(ctx, o)
+					rep := r.Storage(ctx)
+					mu.Lock()
+					lastClean, report = &res, &rep
+					mu.Unlock()
+					log.Info("storage clean finished", "freed", res.FreedBytes, "errors", len(res.Errors))
+				}(*c)
+			}
+		}
+		if policy != nil && time.Now().After(nextAuto) {
+			nextAuto = time.Now().Add(time.Hour)
+			p := *policy
+			go func() {
+				res := r.Housekeep(ctx, p)
+				rep := r.Storage(ctx)
+				mu.Lock()
+				lastAuto, report = &res, &rep
+				mu.Unlock()
+				if res.FreedBytes > 0 {
+					log.Info("housekeeping", "freed", res.FreedBytes, "details", strings.Join(res.Details, "; "))
+				}
+			}()
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
 	}
 }
 

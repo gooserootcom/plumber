@@ -36,6 +36,13 @@ output like on the server:
 GOOSE_SECRET_NPM_TOKEN=... goose run --job publish
 ```
 
+Server [variables](/docs/variables) work the same way: set `GOOSE_VAR_<NAME>` and the pipeline reads
+it as `${{ vars.NAME }}` (not masked):
+
+```bash
+GOOSE_VAR_DEPLOY_HOST=staging.internal goose run --job deploy
+```
+
 ## Differences from the server
 
 - There are no webhooks or schedules; every local run is a manual run on `--branch`.

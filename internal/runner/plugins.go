@@ -321,7 +321,8 @@ func (j *job) pluginDockerBuild(ctx context.Context, with map[string]any) error 
 			args = append(args, "--build-arg", k+"="+fmt.Sprint(ba[k]))
 		}
 	}
-	args = append(args, "--label", "org.opencontainers.image.revision="+j.a.Repo.Commit, filepath.Join(j.wp.ws, str(with, "context", ".")))
+	// The goosecicd label lets agent housekeeping remove the image after docker.image_days.
+	args = append(args, "--label", DockerImageLabel, "--label", "org.opencontainers.image.revision="+j.a.Repo.Commit, filepath.Join(j.wp.ws, str(with, "context", ".")))
 	if err := run(args...); err != nil {
 		return fmt.Errorf("docker build failed")
 	}

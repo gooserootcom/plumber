@@ -113,7 +113,8 @@ func (e *Engine) statusTarget(ctx context.Context, r *store.Run) (scm.StatusTarg
 	token := ""
 	if conf.Token != "" {
 		sec, _ := e.Secrets(ctx, p.ID)
-		token, _ = pipeline.Interpolate(conf.Token, &pipeline.Context{Vars: map[string]any{"secrets": sec, "params": r.Params, "branch": r.Branch}})
+		vars, _ := e.Store.VariablesFor(ctx, p.ID)
+		token, _ = pipeline.Interpolate(conf.Token, &pipeline.Context{Vars: map[string]any{"secrets": sec, "vars": vars, "params": r.Params, "branch": r.Branch}})
 	} else {
 		token, _ = e.secretValue(ctx, p.ID, p.Credential)
 		if strings.Contains(token, "PRIVATE KEY") {

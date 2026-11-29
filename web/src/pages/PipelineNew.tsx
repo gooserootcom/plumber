@@ -25,7 +25,7 @@ export default function PipelineNew() {
   const [repo, setRepo] = useState('')
   const [branch, setBranch] = useState('main')
   const [credential, setCredential] = useState('')
-  const [configPath, setConfigPath] = useState('goose.yml')
+  const [configPath, setConfigPath] = useState('.plumber/plumber.yml')
   const [config, setConfig] = useState(blankPipeline)
   const [jenkinsfile, setJenkinsfile] = useState(sampleJenkinsfile)
   const [warnings, setWarnings] = useState<string[]>([])
@@ -84,12 +84,12 @@ export default function PipelineNew() {
 
   return (
     <>
-      <PageHead overline="New pipeline" title="Create a pipeline" subtitle="Build it visually, start from a template, import a Jenkinsfile or read goose.yml from your repository. You can change everything later." />
+      <PageHead overline="New pipeline" title="Create a pipeline" subtitle="Build it visually, start from a template, import a Jenkinsfile or read the Plumber config from your repository. You can change everything later." />
       <Tabs value={start} onChange={setStart} tabs={[
         { id: 'designer', label: 'Design visually', icon: 'workflow' },
         { id: 'template', label: 'From a template', icon: 'sparkle' },
         { id: 'jenkins', label: 'Import Jenkinsfile', icon: 'link' },
-        { id: 'repo', label: 'goose.yml in repository', icon: 'code' },
+        { id: 'repo', label: 'Plumber in repository', icon: 'code' },
       ]} />
 
       <div className="gr-stack" style={{ gap: 20 }}>
@@ -109,7 +109,7 @@ export default function PipelineNew() {
               <Field label="Credential" help={<>A secret with a token or SSH key. <a className="g-link" href="/secrets" target="_blank">Manage secrets</a></>}>
                 <Select value={credential} onChange={(e) => setCredential(e.target.value)} options={[{ value: '', label: 'None (public repository)' }, ...secrets.map((s) => ({ value: s.name, label: s.name }))]} />
               </Field>
-              {start === 'repo' && <Field label="Config path" help="Read from the repository at each run"><Input icon="file" value={configPath} onChange={(e) => setConfigPath(e.target.value)} /></Field>}
+              {start === 'repo' && <Field label="Config path" help="Read from the repository at each run. .yml or .yaml both work."><Input icon="file" value={configPath} onChange={(e) => setConfigPath(e.target.value)} /></Field>}
             </div>
           </Card>
         </div>

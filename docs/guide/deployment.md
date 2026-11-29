@@ -59,9 +59,11 @@ events, so disable response buffering for `/api/` (nginx: `proxy_buffering off;`
 
 ## Data and retention
 
-Everything lives in the data directory: `goose.db` (SQLite), `master.key`, logs, artifacts and job
-workspaces. **Settings → Server → Runs to keep per pipeline** (default 200, `0` keeps everything) limits history; older finished runs
-are pruned hourly together with their logs and artifacts.
+Everything lives in the data directory: `goose.db` (SQLite), `master.key`, logs, artifacts and the
+built-in agent's workspaces and caches. **Settings → Storage** sets how long runs, artifacts, job
+caches and Docker images are kept (by default 200 runs per pipeline, caches unused for 14 days,
+built images for 7 days). The same page shows disk usage and cleans by hand. See
+[Storage & cleanup](/docs/storage).
 
 ## Backups
 

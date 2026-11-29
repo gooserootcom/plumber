@@ -76,7 +76,8 @@ func (e *Engine) TestNotification(ctx context.Context, r notify.Rule) error {
 		Branch: "main", Commit: "0123456789abcdef", Message: "Test notification from Plumber", Trigger: "manual", Actor: "plumber",
 		Duration: 83 * time.Second, Error: "This is a test message: your notification channel works.", URL: e.ServerURL() + "/settings/notifications"}
 	sec, _ := e.Secrets(ctx, 0)
-	target, err := e.notifyTarget(r.Target, &pipeline.Context{Vars: map[string]any{"secrets": sec}})
+	vars, _ := e.Store.VariablesFor(ctx, 0)
+	target, err := e.notifyTarget(r.Target, &pipeline.Context{Vars: map[string]any{"secrets": sec, "vars": vars}})
 	if err != nil {
 		return err
 	}
@@ -152,14 +153,16 @@ func (e *Engine) dispatch(ctx context.Context, runID int64, event string) {
 
 	var (
 		sec    map[string]string
+		vars   map[string]string
 		loaded bool
 	)
 	ectx := func() *pipeline.Context {
 		if !loaded {
 			sec, _ = e.Secrets(ctx, r.PipelineID)
+			vars, _ = e.Store.VariablesFor(ctx, r.PipelineID)
 			loaded = true
 		}
-		return &pipeline.Context{Vars: map[string]any{"secrets": sec, "params": r.Params, "branch": r.Branch}}
+		return &pipeline.Context{Vars: map[string]any{"secrets": sec, "vars": vars, "params": r.Params, "branch": r.Branch}}
 	}
 	send := func(source, channel, target string) {
 		t, err := e.notifyTarget(target, ectx())

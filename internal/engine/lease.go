@@ -156,6 +156,11 @@ func (e *Engine) assignment(ctx context.Context, j *store.Job, agent *store.Agen
 	}
 	vars := Vars(p, run, jobs, j)
 	vars["params"] = params
+	cfgVars, err := e.Store.VariablesFor(ctx, p.ID)
+	if err != nil {
+		return nil, err
+	}
+	vars["vars"] = cfgVars
 	a := &runner.Assignment{
 		JobID: j.ID, RunID: run.ID, RunNumber: run.Number, PipelineID: p.ID, Pipeline: p.Name, Key: j.Key, Attempt: j.Attempt,
 		Repo: runner.Repo{URL: p.RepoURL, Branch: run.Branch, Tag: run.Tag, Commit: run.CommitSHA, Credential: cred},
@@ -359,6 +364,7 @@ func (e *Engine) StartBuiltinAgent(ctx context.Context, name string, capacity in
 		return err
 	}
 	r := &runner.Runner{WorkDir: e.WorkDir, Agent: name}
+	e.setBuiltinRunner(ag.ID, r)
 	rep := localReporter{e: e, agentID: ag.ID}
 	slots := make(chan struct{}, 64)
 	go func() {

@@ -77,6 +77,7 @@ func (e *Engine) evaluateRun(ctx context.Context, r *store.Run) (queued bool, er
 		byID[j.JobID] = append(byID[j.JobID], j)
 	}
 	changed := false
+	var cfgVars map[string]string // loaded on first use
 	for _, j := range jobs {
 		if j.Status == store.StatusWaiting && e.expireApproval(ctx, j) {
 			changed = true
@@ -119,6 +120,12 @@ func (e *Engine) evaluateRun(ctx context.Context, r *store.Run) (queued bool, er
 		vars["status"] = depStatus
 		run := allOK
 		if spec.If != "" {
+			if cfgVars == nil {
+				if cfgVars, err = e.Store.VariablesFor(ctx, p.ID); err != nil {
+					return false, err
+				}
+			}
+			vars["vars"] = cfgVars
 			ok, err := pipeline.EvalBool(spec.If, &pipeline.Context{Vars: vars})
 			if err != nil {
 				e.Logs.Append(j.ID, []byte(fmt.Sprintf("\x1b[31m✖ invalid if: %v\x1b[0m\n", err)))

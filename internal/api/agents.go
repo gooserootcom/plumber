@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"goosecicd/internal/auth"
+	"goosecicd/internal/engine"
 	"goosecicd/internal/runner"
 	"goosecicd/internal/store"
 )
@@ -93,8 +94,13 @@ func (s *Server) agentAuth(next http.Handler) http.Handler {
 
 func agentOf(r *http.Request) *store.Agent { return r.Context().Value(agentKey).(*store.Agent) }
 
+// agentPing keeps the agent online. Newer agents send storage usage and clean results, and get
+// the housekeeping policy and any pending manual clean back.
 func (s *Server) agentPing(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, map[string]any{"ok": true, "disabled": agentOf(r).Disabled})
+	var in engine.AgentHeartbeatIn
+	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in) // empty body from older agents
+	out := s.E.AgentStorageHeartbeat(r.Context(), agentOf(r).ID, in)
+	writeJSON(w, 200, map[string]any{"ok": true, "disabled": agentOf(r).Disabled, "housekeeping": out.Housekeeping, "clean": out.Clean})
 }
 
 // agentLease long-polls for up to 25s for a job.

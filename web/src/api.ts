@@ -48,6 +48,7 @@ export interface Agent {
 }
 
 export interface Secret { id: number; name: string; pipeline_id: number; provider: '' | 'vault' | 'aws' | 'gcp'; ref: string; description: string; updated_by: string; updated_at: string }
+export interface Variable { id: number; name: string; pipeline_id: number; value: string; description: string; updated_by: string; updated_at: string }
 export interface SecretProvider { name: 'vault' | 'aws' | 'gcp'; label: string; configured: boolean; detail: string; ref_example: string }
 
 export interface Param { name: string; type?: string; default?: string; options?: string[]; description?: string; required?: boolean }
@@ -150,3 +151,26 @@ export interface NotifyRule {
   events: NotifyEvent[]; pipelines: string[]; branches: string[]
 }
 export interface NotifyConfig { rules: NotifyRule[]; events: NotifyEvent[]; default_events: NotifyEvent[]; smtp_ready: boolean }
+
+// ---- storage & housekeeping (admin) ----
+
+export interface CleanResult {
+  id?: string; manual: boolean; started_at: string; finished_at: string; freed_bytes: number; removed: number; details: string[] | null; errors?: string[]
+}
+export interface CleanOptions { caches: boolean; tool_caches: boolean; workspaces: boolean; docker: boolean; docker_all: boolean }
+export interface StorageReport {
+  at: string; work_dir: string; cache_bytes: number; cache_files: number; tool_cache_bytes: number; workspace_bytes: number; workspaces: number
+  disk_free_bytes: number; disk_total_bytes: number; docker_available: boolean
+  docker?: { type: string; count: string; size: string; reclaimable: string }[]
+}
+export interface AgentStorage {
+  id: number; name: string; builtin: boolean; online: boolean; report: StorageReport | null
+  pending?: CleanOptions; pending_at?: string; running: boolean; last_clean?: CleanResult; last_auto?: CleanResult
+}
+export interface StorageOverview {
+  server: { data_dir: string; artifacts_bytes: number; artifacts_count: number; logs_bytes: number; database_bytes: number; disk_free_bytes: number; disk_total_bytes: number }
+  policy: { cache_max_age_days: number; cache_max_gb: number; docker_image_days: number }
+  settings: Record<string, string>
+  agents: AgentStorage[]
+}
+export interface CleanRequest { artifacts: boolean; artifacts_older_than_days: number; agent: CleanOptions; agent_ids: number[] }

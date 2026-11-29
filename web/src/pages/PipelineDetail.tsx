@@ -9,6 +9,7 @@ import { RunDialog } from '../components/RunDialog'
 import { Alert, Badge, Button, Card, CodeBlock, Confirm, Copy, Crumbs, Empty, Field, Icon, IconButton, Input, Loading, Select, StatusBadge, Switch, Tabs, cx, fmtSeconds, useToast } from '../ui'
 import { RunRow } from './Runs'
 import { SecretsTable } from './Secrets'
+import { VariablesTable } from './Variables'
 
 interface Schedule { schedule: string; timezone: string; branch?: string; params?: Record<string, string>; catch_up: boolean; next: string[] | null; last_run?: string; tracking_since?: string; error?: string }
 interface Detail { pipeline: Pipeline; favorite: boolean; last_run: Run | null; triggers: string[]; schedules?: Schedule[]; webhook_url: string; badge_url: string }
@@ -41,7 +42,7 @@ function SchedulesCard({ items }: { items: Schedule[] }) {
     </Card>
   )
 }
-type Tab = 'runs' | 'config' | 'triggers' | 'tests' | 'secrets' | 'settings'
+type Tab = 'runs' | 'config' | 'triggers' | 'tests' | 'secrets' | 'variables' | 'settings'
 
 export default function PipelineDetail() {
   const { id } = useParams()
@@ -79,13 +80,14 @@ export default function PipelineDetail() {
         { id: 'config', label: 'Configuration', icon: 'code' },
         { id: 'triggers', label: 'Triggers & webhooks', icon: 'zap' },
         { id: 'tests', label: 'Test health', icon: 'check' },
-        ...(canEdit ? [{ id: 'secrets' as Tab, label: 'Secrets', icon: 'lock' }, { id: 'settings' as Tab, label: 'Settings', icon: 'settings' }] : []),
+        ...(canEdit ? [{ id: 'secrets' as Tab, label: 'Secrets', icon: 'lock' }, { id: 'variables' as Tab, label: 'Variables', icon: 'box' }, { id: 'settings' as Tab, label: 'Settings', icon: 'settings' }] : []),
       ]} />
       {tab === 'runs' && <RunsTab p={p} />}
       {tab === 'config' && <ConfigTab p={p} onSaved={load} />}
       {tab === 'triggers' && <TriggersTab d={d} onChange={load} />}
       {tab === 'tests' && <TestHealthTab p={p} />}
       {tab === 'secrets' && canEdit && <Card title="Pipeline secrets" action={<span className="gr-caption">Override global secrets with the same name</span>}><SecretsTable pipelineId={p.id} /></Card>}
+      {tab === 'variables' && canEdit && <Card title="Pipeline variables" action={<span className="gr-caption">Override global variables with the same name</span>}><VariablesTable pipelineId={p.id} /></Card>}
       {tab === 'settings' && canEdit && <SettingsTab p={p} onSaved={load} />}
       <RunDialog pipeline={p} open={run} onClose={() => setRun(false)} />
     </>
@@ -334,7 +336,7 @@ function SettingsTab({ p, onSaved }: { p: Pipeline; onSaved: () => void }) {
         <Button variant="danger" pill icon="trash" onClick={() => setDel(true)}>Delete pipeline</Button>
       </div>
       <Confirm open={del} danger title={`Delete ${p.name}?`} confirm="Delete forever" onClose={() => setDel(false)}
-        message="All runs, logs, artifacts and pipeline secrets are removed. This cannot be undone."
+        message="All runs, logs, artifacts and pipeline secrets and variables are removed. This cannot be undone."
         onConfirm={async () => { await api.del(`/pipelines/${p.id}`); toast('Pipeline deleted'); nav('/pipelines') }} />
     </div>
   )

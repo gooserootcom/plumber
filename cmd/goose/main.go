@@ -361,11 +361,18 @@ func runCmd(args []string) error {
 		return err
 	}
 	cwd, _ := os.Getwd()
-	// Secrets for local runs come from GOOSE_SECRET_<NAME> environment variables.
+	// Secrets and variables for local runs come from GOOSE_SECRET_<NAME> and
+	// GOOSE_VAR_<NAME> environment variables.
 	for _, kv := range os.Environ() {
-		if k, v, ok := strings.Cut(kv, "="); ok && strings.HasPrefix(k, "GOOSE_SECRET_") {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		if name, ok := strings.CutPrefix(k, "GOOSE_SECRET_"); ok {
 			enc, _ := box.Seal(v)
-			_ = st.PutSecret(ctx, &store.Secret{Name: strings.TrimPrefix(k, "GOOSE_SECRET_"), ValueEnc: enc})
+			_ = st.PutSecret(ctx, &store.Secret{Name: name, ValueEnc: enc})
+		} else if name, ok := strings.CutPrefix(k, "GOOSE_VAR_"); ok {
+			_ = st.PutVariable(ctx, &store.Variable{Name: name, Value: v})
 		}
 	}
 	p := &store.Pipeline{Name: filepath.Base(cwd), Branch: *branch, ConfigSource: "inline", Config: string(src), RepoURL: "local:" + cwd}

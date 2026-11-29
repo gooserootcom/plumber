@@ -583,7 +583,7 @@ var pipelineFields = map[string]any{
 	"repo_url":      prop("string", "Git repository URL to check out."),
 	"branch":        prop("string", "Default branch (default main)."),
 	"config_source": map[string]any{"type": "string", "enum": []string{"inline", "repo"}, "description": "inline: goose.yml is stored in Plumber (config). repo: read config_path from the repository."},
-	"config_path":   prop("string", "Path of goose.yml in the repository when config_source is repo (default goose.yml)."),
+	"config_path":   prop("string", "Path of the pipeline file in the repository when config_source is repo (default .plumber/plumber.yml; .yaml is also accepted)."),
 	"config":        prop("string", "The goose.yml content when config_source is inline. Check it with validate_pipeline first."),
 	"credential":    prop("string", "Name of the secret used to authenticate git clones."),
 	"paused":        prop("boolean", "Paused pipelines ignore automatic triggers."),
@@ -1175,6 +1175,81 @@ func init() {
 					return nil, err
 				}
 				return map[string]any{"name": sec.Name, "pipeline_id": sec.PipelineID, "updated_at": sec.UpdatedAt}, nil
+			},
+		},
+		{
+			Name: "list_variables", Title: "List variables", Role: store.RoleMaintainer, ReadOnly: true,
+			Description: "Plain (non-secret) variables that pipelines read as ${{ vars.NAME }}, with names, scopes and values.",
+			Props:       map[string]any{"pipeline": prop("string", "Only variables scoped to this pipeline (id or name). Default: all.")},
+			Run: func(c *mcpCall) (any, error) {
+				path := "/api/variables"
+				if c.str("pipeline") != "" {
+					p, err := c.pipeline("pipeline")
+					if err != nil {
+						return nil, err
+					}
+					path += "?pipeline_id=" + strconv.FormatInt(p.ID, 10)
+				}
+				var out any
+				return out, c.api("GET", path, nil, &out)
+			},
+		},
+		{
+			Name: "set_variable", Title: "Set variable", Role: store.RoleMaintainer,
+			Description: "Create or replace a plain variable that pipelines read as ${{ vars.NAME }}. Global unless a pipeline is given; pipeline variables override global ones. Not masked in logs: use set_secret for sensitive values.",
+			Props: map[string]any{
+				"name":        prop("string", "Name like an environment variable: letters, digits, underscore."),
+				"value":       prop("string", "The variable value."),
+				"pipeline":    prop("string", "Scope it to this pipeline (id or name)."),
+				"description": prop("string", "What the variable is for."),
+			},
+			Required: []string{"name", "value"},
+			Run: func(c *mcpCall) (any, error) {
+				body := map[string]any{"name": c.str("name"), "value": c.str("value"), "description": c.str("description")}
+				if c.str("pipeline") != "" {
+					p, err := c.pipeline("pipeline")
+					if err != nil {
+						return nil, err
+					}
+					body["pipeline_id"] = p.ID
+				}
+				var v store.Variable
+				if err := c.api("POST", "/api/variables", body, &v); err != nil {
+					return nil, err
+				}
+				return v, nil
+			},
+		},
+		{
+			Name: "delete_variable", Title: "Delete variable", Role: store.RoleMaintainer, Destructive: true,
+			Description: "Delete a variable by name. Global unless a pipeline is given.",
+			Props: map[string]any{
+				"name":     prop("string", "Variable name."),
+				"pipeline": prop("string", "Delete the variable scoped to this pipeline (id or name) instead of the global one."),
+			},
+			Required: []string{"name"},
+			Run: func(c *mcpCall) (any, error) {
+				scope := int64(0)
+				if c.str("pipeline") != "" {
+					p, err := c.pipeline("pipeline")
+					if err != nil {
+						return nil, err
+					}
+					scope = p.ID
+				}
+				var list []store.Variable
+				if err := c.api("GET", "/api/variables?pipeline_id="+strconv.FormatInt(scope, 10), nil, &list); err != nil {
+					return nil, err
+				}
+				for _, v := range list {
+					if v.Name == c.str("name") {
+						if err := c.api("DELETE", fmt.Sprintf("/api/variables/%d", v.ID), nil, nil); err != nil {
+							return nil, err
+						}
+						return "variable " + v.Name + " deleted", nil
+					}
+				}
+				return nil, fmt.Errorf("variable %q not found in %s scope", c.str("name"), scopeLabel(scope))
 			},
 		},
 		{

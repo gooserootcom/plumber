@@ -48,6 +48,7 @@ The assistant only sees the tools its role may use. Pipelines can be named by id
 | `approve_job` | Approve or reject a waiting gate | developer |
 | `create_pipeline`, `update_pipeline`, `delete_pipeline` | Manage pipelines (`delete_pipeline` must be given the exact name to confirm) | maintainer |
 | `list_secrets`, `set_secret` | Secret names (never values); create or replace a secret | maintainer |
+| `list_variables`, `set_variable`, `delete_variable` | Plain variables with their values; create, replace or delete one | maintainer |
 | `quarantine_test`, `release_test` | Manage flaky test quarantine | maintainer |
 
 This guide is also exposed as MCP resources (`plumber://docs/<page>`), so the assistant can look up

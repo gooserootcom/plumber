@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from 'react'
-import { useLocation, useNavigate } from 'react-router-dom'
-import { api, type NotifyChannel, type NotifyConfig, type NotifyEvent, type NotifyRule, type Role, type User } from '../api'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
+import { api, type CleanRequest, type StorageOverview, type AgentStorage, type NotifyChannel, type NotifyConfig, type NotifyEvent, type NotifyRule, type Role, type User } from '../api'
 import { PageHead, useAuth } from '../App'
-import { Alert, Avatar, Badge, Button, Card, Confirm, Field, Input, Loading, Modal, Select, Switch, Tabs, ago, useToast } from '../ui'
+import { Alert, Avatar, Badge, Button, Card, Confirm, Field, Input, Loading, Modal, Select, Switch, Tabs, ago, bytes, useToast } from '../ui'
 
-type Tab = 'general' | 'notifications' | 'users' | 'audit'
+type Tab = 'general' | 'storage' | 'notifications' | 'users' | 'audit'
 
 export default function Settings() {
   const loc = useLocation()
@@ -15,11 +15,13 @@ export default function Settings() {
       <PageHead overline="Administration" title="Settings" />
       <Tabs value={tab} onChange={(t) => nav(t === 'general' ? '/settings' : `/settings/${t}`)} tabs={[
         { id: 'general', label: 'General', icon: 'settings' },
+        { id: 'storage', label: 'Storage', icon: 'box' },
         { id: 'notifications', label: 'Notifications', icon: 'bell' },
         { id: 'users', label: 'Users & roles', icon: 'users' },
         { id: 'audit', label: 'Audit log', icon: 'list' },
       ]} />
       {tab === 'general' && <General />}
+      {tab === 'storage' && <Storage />}
       {tab === 'notifications' && <Notifications />}
       {tab === 'users' && <Users />}
       {tab === 'audit' && <Audit />}
@@ -40,7 +42,7 @@ function General() {
     setBusy(true)
     try {
       const body: Record<string, string> = {}
-      for (const k of ['server.url', 'retention.runs', 'smtp.host', 'smtp.port', 'smtp.user', 'smtp.from']) body[k] = v(k)
+      for (const k of ['server.url', 'smtp.host', 'smtp.port', 'smtp.user', 'smtp.from']) body[k] = v(k)
       if (pw) body['smtp.password'] = pw
       setS(await api.put('/settings', body))
       setPw('')
@@ -52,7 +54,7 @@ function General() {
       <Card title="Server">
         <div className="g-form">
           <Field label="External URL" help={`Used in notifications, webhooks and agent setup. Effective: ${v('server.url_effective')}`}><Input icon="globe" value={v('server.url')} onChange={(e) => set('server.url', e.target.value)} placeholder="https://ci.example.com" /></Field>
-          <Field label="Runs to keep per pipeline" help="Older finished runs, logs and artifacts are pruned hourly. 0 keeps everything."><Input type="number" min={0} value={v('retention.runs') || '200'} onChange={(e) => set('retention.runs', e.target.value)} /></Field>
+          <p className="gr-caption">Retention of runs, artifacts, caches and Docker images is under <Link className="g-link" to="/settings/storage">Storage</Link>.</p>
         </div>
       </Card>
       <Card title="Email (SMTP)" action={<span className="gr-caption">For email notifications</span>}>
@@ -263,6 +265,188 @@ function UserModal({ initial, onClose, onSaved }: { initial: Partial<User>; onCl
         {err && <div style={{ gridColumn: '1/-1' }}><Alert tone="danger" title="Could not save">{err}</Alert></div>}
       </div>
     </Modal>
+  )
+}
+
+const storageFields: { key: string; label: string; help: string; def: string; step?: string }[] = [
+  { key: 'retention.runs', label: 'Runs to keep per pipeline', def: '200', help: 'Older finished runs are deleted with their logs and artifacts. 0 keeps every run.' },
+  { key: 'retention.artifact_days', label: 'Delete artifacts after (days)', def: '0', help: 'Artifacts older than this are deleted; the run and its log stay. 0 keeps them as long as the run.' },
+  { key: 'retention.artifacts_gb', label: 'Artifact storage limit (GB)', def: '0', step: '0.5', help: 'When artifacts exceed this total, the oldest ones are deleted first. 0 means no limit.' },
+  { key: 'cache.max_age_days', label: 'Delete unused job caches after (days)', def: '14', help: 'A cache tarball not restored or saved for this long is deleted on each agent. 0 never deletes by age.' },
+  { key: 'cache.max_gb', label: 'Job cache limit per agent (GB)', def: '0', step: '0.5', help: 'Least recently used caches are deleted until an agent is under the limit. 0 means no limit.' },
+  { key: 'docker.image_days', label: 'Remove Docker images after (days)', def: '7', help: 'Images built by docker-build, dangling layers and build cache older than this are removed on each agent, along with stopped Plumber containers. 0 never removes them.' },
+]
+
+const noClean: CleanRequest = { artifacts: false, artifacts_older_than_days: 0, agent: { caches: false, tool_caches: false, workspaces: false, docker: false, docker_all: false }, agent_ids: [] }
+
+function lastCleanup(a: AgentStorage) {
+  const r = [a.last_clean, a.last_auto].filter(Boolean).sort((x, y) => (y!.finished_at > x!.finished_at ? 1 : -1))[0]
+  if (!r) return <span className="gr-muted">—</span>
+  const title = [...(r.details || []), ...(r.errors || []).map((e) => '! ' + e)].join('\n') || 'Nothing to remove'
+  return <span title={title}>{ago(r.finished_at)} · {r.manual ? 'manual' : 'auto'} · freed {bytes(r.freed_bytes)}{r.errors?.length ? <> · <Badge tone="red">{r.errors.length} error{r.errors.length > 1 ? 's' : ''}</Badge></> : null}</span>
+}
+
+function dockerCell(rep: AgentStorage['report']) {
+  if (!rep) return <span className="gr-muted">—</span>
+  if (!rep.docker_available) return <span className="gr-muted">No Docker</span>
+  const rows = (rep.docker || []).filter((d) => d.type === 'Images' || d.type === 'Build Cache')
+  if (!rows.length) return <span className="gr-muted">—</span>
+  return <div className="gr-stack" style={{ gap: 2 }}>{rows.map((d) => <span key={d.type}>{d.type === 'Images' ? 'Images' : 'Build cache'} {d.size} <span className="gr-caption">({d.reclaimable} reclaimable)</span></span>)}</div>
+}
+
+function diskCell(free: number, total: number) {
+  if (!total) return <span className="gr-muted">—</span>
+  const pct = Math.round((1 - free / total) * 100)
+  return <span title={`${bytes(total - free)} used of ${bytes(total)}`}>{bytes(free)} free <span className="gr-caption">({pct}% used)</span></span>
+}
+
+function Storage() {
+  const [o, setO] = useState<StorageOverview | null>(null)
+  const [s, setS] = useState<Record<string, string>>({})
+  const [err, setErr] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [req, setReq] = useState<CleanRequest>(noClean)
+  const [artScope, setArtScope] = useState<'all' | 'older'>('older')
+  const [olderDays, setOlderDays] = useState('30')
+  const [target, setTarget] = useState('all')
+  const [confirm, setConfirm] = useState(false)
+  const toast = useToast()
+  const load = useCallback(() => api.get<StorageOverview>('/storage').then(setO).catch((e) => setErr((e as Error).message)), [])
+  useEffect(() => {
+    load()
+    api.get<Record<string, string | boolean>>('/settings').then((x) => {
+      const out: Record<string, string> = {}
+      for (const f of storageFields) out[f.key] = String(x[f.key] ?? '') || f.def
+      setS(out)
+    })
+  }, [load])
+  const working = !!o?.agents.some((a) => a.running || a.pending)
+  useEffect(() => {
+    if (!working) return
+    const t = setInterval(load, 3000)
+    return () => clearInterval(t)
+  }, [working, load])
+
+  if (err) return <Alert tone="danger" title="Could not load storage">{err}</Alert>
+  if (!o) return <Loading />
+
+  const savePolicy = async () => {
+    setBusy(true)
+    try {
+      const body: Record<string, string> = {}
+      for (const f of storageFields) body[f.key] = s[f.key] ?? ''
+      await api.put('/settings', body)
+      toast('Storage policy saved. It applies at the next hourly cleanup.')
+      load()
+    } catch (e) { toast((e as Error).message, 'err') } finally { setBusy(false) }
+  }
+  const ag = req.agent
+  const setAg = (k: keyof CleanRequest['agent'], v: boolean) => setReq({ ...req, agent: { ...ag, [k]: v, ...(k === 'docker_all' && v ? { docker: true } : {}) } })
+  const anyAgent = ag.caches || ag.tool_caches || ag.workspaces || ag.docker || ag.docker_all
+  const chosen = req.artifacts || anyAgent
+  const days = Math.max(0, parseInt(olderDays, 10) || 0)
+  const targets = target === 'all' ? o.agents : o.agents.filter((a) => String(a.id) === target)
+  const summary: string[] = []
+  if (req.artifacts) summary.push(artScope === 'all' ? 'every artifact of finished runs' : `artifacts older than ${days} day${days === 1 ? '' : 's'}`)
+  if (ag.caches) summary.push('all job caches')
+  if (ag.tool_caches) summary.push('SonarQube and Trivy caches')
+  if (ag.workspaces) summary.push('leftover workspaces')
+  if (ag.docker) summary.push('Docker images built by Plumber, dangling layers, build cache and stopped Plumber containers')
+  if (ag.docker_all) summary.push('every unused Docker image (pulled images will be downloaded again)')
+  const runClean = async () => {
+    const body: CleanRequest = { ...req, artifacts_older_than_days: artScope === 'all' ? 0 : days, agent_ids: target === 'all' ? [] : [Number(target)] }
+    const r = await api.post<{ artifacts_removed: number; artifacts_freed: number; agents: string[] }>('/storage/clean', body)
+    const parts: string[] = []
+    if (req.artifacts) parts.push(`Deleted ${r.artifacts_removed} artifact file${r.artifacts_removed === 1 ? '' : 's'} (${bytes(r.artifacts_freed)})`)
+    if (anyAgent) parts.push(r.agents.length ? `cleaning started on ${r.agents.join(', ')}` : 'no agent matched')
+    toast(parts.join('; '))
+    setReq(noClean)
+    load()
+  }
+
+  return (
+    <div className="gr-stack" style={{ gap: 20 }}>
+      <Card title="Server" action={<span className="gr-caption">{o.server.data_dir}</span>}>
+        <div className="gr-tablewrap"><table className="gr-table"><thead><tr><th>Artifacts</th><th>Logs</th><th>Database</th><th>Disk</th></tr></thead><tbody>
+          <tr>
+            <td>{bytes(o.server.artifacts_bytes)} <span className="gr-caption">({o.server.artifacts_count} files)</span></td>
+            <td>{bytes(o.server.logs_bytes)}</td>
+            <td>{bytes(o.server.database_bytes)}</td>
+            <td>{diskCell(o.server.disk_free_bytes, o.server.disk_total_bytes)}</td>
+          </tr>
+        </tbody></table></div>
+      </Card>
+
+      <Card title="Agents" action={<Button size="sm" pill icon="refresh" onClick={load}>Refresh</Button>}>
+        <div className="gr-tablewrap"><table className="gr-table"><thead><tr><th>Agent</th><th>Job caches</th><th>Scanner caches</th><th>Workspaces</th><th>Docker</th><th>Disk</th><th>Last cleanup</th></tr></thead><tbody>
+          {o.agents.map((a) => {
+            const r = a.report
+            return (
+              <tr key={a.id}>
+                <td>
+                  <div className="is-strong">{a.name}</div>
+                  <div className="gr-row" style={{ gap: 4 }}>
+                    {a.builtin && <Badge tone="outline">built-in</Badge>}
+                    {!a.online && <Badge tone="neutral">offline</Badge>}
+                    {a.running && <Badge tone="ink">cleaning…</Badge>}
+                    {a.pending && <Badge tone="ink" title={a.pending_at ? `Requested ${ago(a.pending_at)}` : undefined}>{a.online ? 'clean requested' : 'clean waits for agent'}</Badge>}
+                  </div>
+                </td>
+                {r ? <>
+                  <td>{bytes(r.cache_bytes)} <span className="gr-caption">({r.cache_files})</span></td>
+                  <td>{bytes(r.tool_cache_bytes)}</td>
+                  <td>{bytes(r.workspace_bytes)} <span className="gr-caption">({r.workspaces})</span></td>
+                  <td>{dockerCell(r)}</td>
+                  <td>{diskCell(r.disk_free_bytes, r.disk_total_bytes)}</td>
+                </> : <td colSpan={5} className="gr-muted">{a.online ? 'No report yet. Agents report every 15 minutes; older agents do not report.' : 'Not connected'}</td>}
+                <td>{lastCleanup(a)}{r && <div className="gr-caption" title={r.at}>measured {ago(r.at)}</div>}</td>
+              </tr>
+            )
+          })}
+        </tbody></table></div>
+      </Card>
+
+      <Card title="Clean now">
+        <div className="gr-stack" style={{ gap: 12 }}>
+          <div className="gr-row" style={{ gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
+            <Switch checked={req.artifacts} onChange={(v) => setReq({ ...req, artifacts: v })} label="Artifacts of finished runs" />
+            {req.artifacts && <>
+              <Select value={artScope} onChange={(e) => setArtScope(e.target.value as 'all' | 'older')} options={[{ value: 'older', label: 'Older than…' }, { value: 'all', label: 'All of them' }]} />
+              {artScope === 'older' && <span className="gr-row" style={{ gap: 6, alignItems: 'center' }}><Input type="number" min={0} style={{ width: 90 }} value={olderDays} onChange={(e) => setOlderDays(e.target.value)} /> days</span>}
+            </>}
+          </div>
+          <Switch checked={ag.caches} onChange={(v) => setAg('caches', v)} label="Job caches (cache: in goose.yml; the next run is a cache miss)" />
+          <Switch checked={ag.tool_caches} onChange={(v) => setAg('tool_caches', v)} label="SonarQube and Trivy caches (downloaded again on next use)" />
+          <Switch checked={ag.workspaces} onChange={(v) => setAg('workspaces', v)} label="Leftover workspaces of jobs that are not running" />
+          <Switch checked={ag.docker} onChange={(v) => setAg('docker', v)} label="Docker: images built by Plumber, dangling layers, build cache, stopped Plumber containers" />
+          <Switch checked={ag.docker_all} onChange={(v) => setAg('docker_all', v)} label="Docker: also every other unused image on the agent host" />
+          {anyAgent && <Field label="On which agents" style={{ maxWidth: 360 }}>
+            <Select value={target} onChange={(e) => setTarget(e.target.value)} options={[{ value: 'all', label: `All agents (${o.agents.length})` }, ...o.agents.map((a) => ({ value: String(a.id), label: a.name + (a.online ? '' : ' (offline)') }))]} />
+          </Field>}
+          {ag.docker_all && <Alert tone="danger" title="Removes images Plumber did not build">Every image not used by a container is deleted, including job and service images pulled from registries and images other tools on the same host keep. Jobs pull them again, so the next runs are slower.</Alert>}
+          {anyAgent && targets.some((a) => !a.builtin) && <p className="gr-caption">Remote agents pick up the request on their next heartbeat, within about 20 seconds. An offline agent cleans when it reconnects, as long as the server has not restarted.</p>}
+          <div><Button variant="danger" pill icon="trash" disabled={!chosen} onClick={() => setConfirm(true)}>Clean now…</Button></div>
+        </div>
+      </Card>
+
+      <Card title="Automatic cleanup" action={<span className="gr-caption">Runs hourly on the server and on every agent</span>}>
+        <div className="g-form">
+          {storageFields.map((f) => (
+            <Field key={f.key} label={f.label} help={f.help}>
+              <Input type="number" min={0} step={f.step || '1'} value={s[f.key] ?? f.def} onChange={(e) => setS({ ...s, [f.key]: e.target.value })} />
+            </Field>
+          ))}
+        </div>
+        <div style={{ marginTop: 16 }}><Button variant="primary" pill icon="check" loading={busy} onClick={savePolicy}>Save policy</Button></div>
+      </Card>
+
+      <Confirm open={confirm} danger title="Clean storage now?" confirm="Delete" onClose={() => setConfirm(false)} onConfirm={runClean}
+        message={<>
+          <p>This permanently deletes:</p>
+          <ul style={{ margin: '8px 0 8px 18px' }}>{summary.map((x) => <li key={x}>{x}</li>)}</ul>
+          {anyAgent && <p>Agents: {targets.map((a) => a.name).join(', ') || 'none'}. Jobs running right now keep their workspaces.</p>}
+        </>} />
+    </div>
   )
 }
 

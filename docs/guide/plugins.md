@@ -24,7 +24,7 @@ with its inputs and an example, and the designer's step palette builds the form 
 | Plugin | What it does |
 |---|---|
 | `checkout` | Clone another repository or ref into the workspace (the pipeline repo is checked out automatically) |
-| `docker-build` | Build, tag and optionally push an image with the host Docker; registry login included |
+| `docker-build` | Build, tag and optionally push an image with the host Docker; registry login included. Built images are removed from the agent after 7 days ([Storage](/docs/storage#docker-images)) |
 | `junit` | Publish JUnit reports mid-job (see [Test reports](/docs/test-reports)) |
 | `upload-artifact` | Upload files immediately (see [Caching & artifacts](/docs/caching-artifacts)) |
 | `slack` | Post to a Slack incoming webhook |

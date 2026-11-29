@@ -67,7 +67,14 @@ func (s *Store) SetPollSHA(ctx context.Context, id int64, sha string) error {
 
 // DeletePipeline removes a pipeline and its runs.
 func (s *Store) DeletePipeline(ctx context.Context, id int64) error {
-	_, err := s.DB.ExecContext(ctx, `DELETE FROM pipelines WHERE id=?`, id)
+	if _, err := s.DB.ExecContext(ctx, `DELETE FROM pipelines WHERE id=?`, id); err != nil {
+		return err
+	}
+	// Pipeline-scoped secrets and variables have no FK; remove them explicitly.
+	if _, err := s.DB.ExecContext(ctx, `DELETE FROM secrets WHERE pipeline_id=?`, id); err != nil {
+		return err
+	}
+	_, err := s.DB.ExecContext(ctx, `DELETE FROM variables WHERE pipeline_id=?`, id)
 	return err
 }
 

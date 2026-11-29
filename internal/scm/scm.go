@@ -85,6 +85,19 @@ func FetchFile(ctx context.Context, repo, ref, sha, path, cred string) ([]byte, 
 	}
 	content, err := git(ctx, dir, env, "show", "FETCH_HEAD:"+strings.TrimPrefix(path, "/"))
 	if err != nil {
+		// plumber.yml and plumber.yaml are interchangeable: try the other spelling.
+		alt := ""
+		switch {
+		case strings.HasSuffix(path, ".yml"):
+			alt = strings.TrimSuffix(path, ".yml") + ".yaml"
+		case strings.HasSuffix(path, ".yaml"):
+			alt = strings.TrimSuffix(path, ".yaml") + ".yml"
+		}
+		if alt != "" {
+			content, err = git(ctx, dir, env, "show", "FETCH_HEAD:"+strings.TrimPrefix(alt, "/"))
+		}
+	}
+	if err != nil {
 		return nil, Commit{}, fmt.Errorf("%s not found at %s", path, target)
 	}
 	info, _ := git(ctx, dir, env, "log", "-1", "--format=%H%x00%an%x00%s", "FETCH_HEAD")

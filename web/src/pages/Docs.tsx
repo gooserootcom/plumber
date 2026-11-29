@@ -98,6 +98,7 @@ const vars: [string, string][] = [
   ['matrix.KEY', 'Current matrix combination'],
   ['needs.JOB.status / needs.JOB.outputs.KEY', 'Results and outputs of dependencies'],
   ['secrets.NAME', 'Secret value, decrypted or fetched from Vault / AWS / GCP (masked in logs)'],
+  ['vars.NAME', 'Plain configuration variable, pipeline scope over global (not masked)'],
   ['env.NAME', 'Pipeline/job env'],
 ]
 

@@ -27,6 +27,9 @@ Everything the UI does goes through a JSON API under `/api`. Authenticate with a
 | `POST /api/validate` | Validate a goose.yml body | viewer |
 | `POST /api/pipelines`, `PUT /api/pipelines/{id}` | Create or update a pipeline | maintainer |
 | `POST /api/secrets` | Create or update a secret | maintainer |
+| `GET /api/variables`, `POST /api/variables`, `DELETE /api/variables/{id}` | List, create or update, and delete [variables](/docs/variables) | maintainer |
+| `GET /api/storage` | Disk usage of the server and each agent, and the cleanup policy | admin |
+| `POST /api/storage/clean` | `{"artifacts": true, "artifacts_older_than_days": 30, "agent": {"caches", "tool_caches", "workspaces", "docker", "docker_all"}, "agent_ids": []}` ([Storage](/docs/storage)) | admin |
 
 `GET /api/events` is a server-sent events stream of run and job changes, and
 `GET /api/jobs/{id}/stream` streams one job's log live.

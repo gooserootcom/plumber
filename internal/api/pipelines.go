@@ -129,7 +129,7 @@ func (in *pipelineInput) apply(p *store.Pipeline) error {
 		in.Branch = "main"
 	}
 	if in.ConfigPath == "" {
-		in.ConfigPath = "goose.yml"
+		in.ConfigPath = ".plumber/plumber.yml"
 	}
 	p.Name, p.Description, p.Folder, p.RepoURL, p.Branch = in.Name, in.Description, strings.Trim(in.Folder, "/ "), strings.TrimSpace(in.RepoURL), in.Branch
 	p.ConfigSource, p.ConfigPath, p.Config, p.Credential, p.Paused = in.ConfigSource, in.ConfigPath, in.Config, in.Credential, in.Paused

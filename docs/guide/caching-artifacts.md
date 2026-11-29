@@ -23,7 +23,9 @@ jobs:
 - Build the key from the files that decide the contents (`hashFiles(...)`), so a changed lockfile
   starts a fresh cache.
 
-Caches are stored per agent in its work directory and are scoped to one pipeline.
+Caches are stored per agent in its work directory and are scoped to one pipeline. A cache not
+restored or saved for 14 days is deleted, and admins can set a size limit per agent or clear caches
+by hand. See [Storage & cleanup](/docs/storage).
 
 ## Artifacts
 
@@ -45,5 +47,5 @@ To upload partway through a job, use the `upload-artifact` plugin:
   with: { path: "reports/*.html" }
 ```
 
-Artifacts are removed together with their run when [retention](/docs/deployment#data-and-retention)
-prunes old runs.
+Artifacts are removed together with their run when retention prunes old runs. They can also be
+removed earlier by age or a total size limit, or by hand. See [Storage & cleanup](/docs/storage).

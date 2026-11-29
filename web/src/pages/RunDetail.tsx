@@ -233,7 +233,7 @@ function ArtifactsTab({ artifacts, jobs }: { artifacts: Artifact[]; jobs: Job[] 
           </tr>
         ))}
       </tbody></table></div>
-      <p className="gr-caption" style={{ marginTop: 12 }}>Artifacts are kept until the run is pruned by the retention policy. <Link className="g-link" to="/settings">Settings</Link></p>
+      <p className="gr-caption" style={{ marginTop: 12 }}>Artifacts are kept until the run or the artifact is pruned by the storage policy. <Link className="g-link" to="/docs/storage">Storage &amp; cleanup</Link></p>
     </Card>
   )
 }

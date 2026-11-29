@@ -26,6 +26,8 @@ type Runner struct {
 	WorkDir  string // workspaces and caches
 	Agent    string // agent name (exposed as GOOSE_AGENT)
 	KeepWork bool   // keep workspaces after jobs (debugging)
+
+	hk housekeeper // cleanup passes and running-job tracking
 }
 
 // job holds per-execution state.
@@ -66,6 +68,8 @@ func (j *job) reportSteps(ctx context.Context) {
 func (r *Runner) Execute(parent context.Context, a *Assignment, rep Reporter) {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
+	r.jobStarted(a.JobID)
+	defer r.jobDone(a.JobID)
 
 	vals := make([]string, 0, len(a.Secrets)+1)
 	for _, v := range a.Secrets {
@@ -228,6 +232,8 @@ func (j *job) run(ctx context.Context) Result {
 			n, err := untar(cacheFile, j.wp.ws)
 			if err == nil {
 				cacheHit = true
+				now := time.Now()
+				_ = os.Chtimes(cacheFile, now, now) // housekeeping prunes by last use
 				fmt.Fprintf(j.log, "\x1b[32m✔ Cache hit\x1b[0m %s (%d files)\n", key, n)
 			}
 		} else {

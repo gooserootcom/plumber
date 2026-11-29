@@ -9,6 +9,12 @@ summary: New features and notable fixes, newest first.
 
 ### New
 
+- **Storage cleanup.** Each agent removes job caches unused for 14 days, workspaces left by a
+  crash, and, after 7 days, images built by `docker-build` plus dangling layers and build cache.
+  Artifacts can expire by age or a total size limit. **Settings → Storage** shows disk usage per
+  agent and cleans artifacts, caches and Docker by hand. → [Storage & cleanup](/docs/storage)
+- **Variables.** Plain, non-secret configuration values, global or per pipeline (the pipeline value
+  wins), read as `${{ vars.NAME }}` in steps, env and `if:` conditions. → [Variables](/docs/variables)
 - **AI assistants over MCP.** A built-in Model Context Protocol server at `/mcp` (and `goose mcp`
   for stdio clients) lets Claude, Cursor, VS Code and other agents run pipelines, diagnose failures
   from logs, approve gates and edit goose.yml, within the token owner's role. → [AI assistants (MCP)](/docs/mcp)
@@ -31,6 +37,8 @@ summary: New features and notable fixes, newest first.
 
 ### Fixed
 
+- Deleting a pipeline now also deletes its pipeline-scoped secrets. Previously they stayed in the
+  database.
 - `approval.timeout` is now enforced: a gate nobody decides on fails after the timeout and frees its
   concurrency slot. Expiry is recorded in the audit log.
 - `on.poll: 5m` (an interval) now works. Previously only cron expressions were accepted and an
