@@ -22,8 +22,19 @@ The **Run pipeline** dialog shows each parameter as a form field. Read values as
 | `string` (default) | Text input | As typed |
 | `text` | Multi-line text area | As typed |
 | `bool` | Switch | `"true"` or `"false"` |
-| `choice` | Drop-down of `options` | One option (default: the first) |
+| `choice` (or `select`) | Drop-down of `options` | One option (default: the first) |
 | `secret` | Password input | Masked in every log line |
+
+To add a select field in the visual designer, open **Params**, add a parameter, set its type to
+**Select (dropdown)** and enter the options. In YAML:
+
+```yaml
+params:
+  - name: environment
+    type: select
+    options: [dev, staging, production]
+    default: staging
+```
 
 `default` fills the value when none is given; `required: true` refuses to start without one.
 

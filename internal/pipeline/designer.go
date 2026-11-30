@@ -34,6 +34,7 @@ func Decode(src []byte) (spec *Spec, order []string, problems []string, err erro
 			}
 		}
 	}
+	spec.normalizeParams()
 	if verr := spec.Validate(); verr != nil {
 		if ve, ok := verr.(*ValidationError); ok {
 			problems = ve.Problems

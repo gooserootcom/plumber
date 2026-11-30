@@ -229,3 +229,24 @@ jobs:
 		}
 	}
 }
+
+func TestSelectParam(t *testing.T) {
+	src := "params: [{ name: env, type: select, options: [dev, prod], default: prod }]\njobs: { a: { steps: [echo hi] } }\n"
+	s, err := Parse([]byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := s.Params[0]; p.Type != "choice" || len(p.Options) != 2 || p.Default != "prod" {
+		t.Fatalf("param = %+v", p)
+	}
+	d, order, problems, err := Decode([]byte(src))
+	if err != nil || len(problems) > 0 || d.Params[0].Type != "choice" {
+		t.Fatalf("designer decode: %v %v", err, problems)
+	}
+	if out, err := Render(d, order); err != nil || !strings.Contains(out, "type: choice") {
+		t.Fatalf("designer render: %v\n%s", err, out)
+	}
+	if _, err := Parse([]byte("params: [{ name: env, type: select }]\njobs: { a: { steps: [echo hi] } }\n")); err == nil || !strings.Contains(err.Error(), "needs options") {
+		t.Fatalf("select without options: %v", err)
+	}
+}

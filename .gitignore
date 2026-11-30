@@ -20,7 +20,8 @@ goose-agent/
 web/node_modules/
 web/tsconfig.tsbuildinfo
 # Built UI is embedded via //go:embed all:dist, so keep a placeholder
-# file in the directory for clean checkouts to compile.
+# file in the directory for clean checkouts to compile. Vite empties dist on every
+# build, then restores .keep by copying web/public/.keep.
 web/dist/*
 !web/dist/.keep
 

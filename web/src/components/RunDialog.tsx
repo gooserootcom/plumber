@@ -3,6 +3,13 @@ import { useNavigate } from 'react-router-dom'
 import { api, type Param, type Pipeline, type Run } from '../api'
 import { Alert, Button, Field, Input, Modal, Select, Spin, Switch, Textarea, useToast } from '../ui'
 
+// initialValue is the value a field starts with. A select whose default isn't one of its options
+// starts on the first option, which is what the dropdown displays.
+function initialValue(p: Param): string {
+  if (p.type === 'choice') return p.default && p.options?.includes(p.default) ? p.default : p.options?.[0] ?? ''
+  return p.default ?? (p.type === 'bool' ? 'false' : '')
+}
+
 // RunDialog collects branch + parameters ("Build with parameters") and starts a run.
 export function RunDialog({ pipeline, open, onClose }: { pipeline: Pipeline; open: boolean; onClose: () => void }) {
   const [params, setParams] = useState<Param[] | null>(null)
@@ -20,7 +27,7 @@ export function RunDialog({ pipeline, open, onClose }: { pipeline: Pipeline; ope
     api.get<{ spec: { params?: Param[] } | null; error: string }>(`/pipelines/${pipeline.id}/spec`).then((r) => {
       const ps = r.spec?.params || []
       setParams(ps)
-      setValues(Object.fromEntries(ps.map((p) => [p.name, p.default ?? (p.type === 'choice' ? p.options?.[0] ?? '' : p.type === 'bool' ? 'false' : '')])))
+      setValues(Object.fromEntries(ps.map((p) => [p.name, initialValue(p)])))
       if (r.error) setErr(r.error)
     }).catch((e) => { setParams([]); setErr(e.message) })
   }, [open, pipeline])

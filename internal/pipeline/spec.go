@@ -57,7 +57,7 @@ type UpstreamRef struct {
 // Param is a run parameter (like Jenkins "build with parameters").
 type Param struct {
 	Name        string   `yaml:"name,omitempty" json:"name"`
-	Type        string   `yaml:"type,omitempty" json:"type"` // string | bool | choice | text | secret
+	Type        string   `yaml:"type,omitempty" json:"type"` // string | bool | choice (alias: select) | text | secret
 	Default     string   `yaml:"default,omitempty" json:"default,omitempty"`
 	Options     []string `yaml:"options,omitempty" json:"options,omitempty"`
 	Description string   `yaml:"description,omitempty" json:"description,omitempty"`
@@ -332,10 +332,20 @@ func Parse(src []byte) (*Spec, error) {
 	if err := dec.Decode(&s); err != nil {
 		return nil, &ValidationError{Problems: []string{cleanYAMLErr(err)}}
 	}
+	s.normalizeParams()
 	if err := s.Validate(); err != nil {
 		return nil, err
 	}
 	return &s, nil
+}
+
+// normalizeParams rewrites "select", an accepted spelling of the choice type.
+func (s *Spec) normalizeParams() {
+	for i := range s.Params {
+		if s.Params[i].Type == "select" {
+			s.Params[i].Type = "choice"
+		}
+	}
 }
 
 func cleanYAMLErr(err error) string {
@@ -401,7 +411,7 @@ func (s *Spec) Validate() error {
 			p = append(p, fmt.Sprintf("parameter %q has unknown type %q", prm.Name, prm.Type))
 		}
 		if prm.Type == "choice" && len(prm.Options) == 0 {
-			p = append(p, fmt.Sprintf("choice parameter %q needs options", prm.Name))
+			p = append(p, fmt.Sprintf("select (choice) parameter %q needs options", prm.Name))
 		}
 	}
 	p = append(p, s.On.validateSchedules()...)

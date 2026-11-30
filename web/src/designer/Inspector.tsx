@@ -124,6 +124,17 @@ function TriggersForm({ spec, onChange }: { spec: DSpec; onChange: (s: DSpec) =>
   )
 }
 
+const paramTypes = [
+  { value: 'string', label: 'Text' }, { value: 'choice', label: 'Select (dropdown)' }, { value: 'bool', label: 'Switch (true / false)' },
+  { value: 'text', label: 'Multi-line text' }, { value: 'secret', label: 'Secret' },
+]
+
+// paramType switches a parameter's type, dropping fields the new type can't use.
+function paramType(p: DParam, type: string): Partial<DParam> {
+  const keep = type === 'bool' ? ['true', 'false'].includes(p.default || '') : type !== 'secret' && p.type !== 'secret' && type !== 'choice'
+  return { type, default: keep ? p.default : undefined, options: type === 'choice' ? p.options : undefined }
+}
+
 function ParamsForm({ params, onChange }: { params: DParam[]; onChange: (p: DParam[]) => void }) {
   const upd = (i: number, p: Partial<DParam>) => onChange(params.map((x, j) => (j === i ? { ...x, ...p } : x)))
   return (
@@ -133,9 +144,13 @@ function ParamsForm({ params, onChange }: { params: DParam[]; onChange: (p: DPar
         <div key={i} className="g-dz-box">
           <div className="g-dz-row2">
             <Field label="Name"><Input className="mono" value={p.name} onChange={(e) => upd(i, { name: e.target.value.replace(/\s+/g, '_') })} placeholder="environment" /></Field>
-            <Field label="Type"><Select value={p.type || 'string'} onChange={(e) => upd(i, { type: e.target.value })} options={['string', 'choice', 'bool', 'text', 'secret']} /></Field>
+            <Field label="Type"><Select value={p.type || 'string'} onChange={(e) => upd(i, paramType(p, e.target.value))} options={paramTypes} /></Field>
           </div>
-          {p.type === 'choice' && <Field label="Options"><ListInput value={p.options} onChange={(v) => upd(i, { options: v })} placeholder="staging, production" /></Field>}
+          {p.type === 'choice' && (
+            <Field label="Options" help="Press Enter or comma to add each option. The person starting the run picks one." error={p.options?.length ? undefined : 'Add at least one option.'}>
+              <ListInput value={p.options} onChange={(v) => upd(i, { options: v, default: p.default && v?.includes(p.default) ? p.default : undefined })} placeholder="staging, production" />
+            </Field>
+          )}
           <div className="g-dz-row2">
             <Field label="Default">{p.type === 'bool'
               ? <Select value={p.default || 'false'} onChange={(e) => upd(i, { default: e.target.value })} options={['false', 'true']} />

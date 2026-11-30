@@ -281,7 +281,7 @@ The full reference is built into the app under **Docs** (also see
 | Key | What it does |
 |---|---|
 | `on:` | Triggers: `push`, `pull_request`, `tag` (with `branches`/`paths` filters), `cron`, `poll`, `manual`, `pipeline` (upstream) |
-| `params:` | Run parameters: `string`, `bool`, `choice`, `text`, `secret`. Read them as `${{ params.name }}` |
+| `params:` | Run parameters: `string`, `bool`, `choice` (or `select`), `text`, `secret`. Read them as `${{ params.name }}` |
 | `env:` | Environment variables for every job (jobs and steps can add their own) |
 | `defaults:` | `image`, `runs_on`, `timeout`, `retry`, `shell` for all jobs |
 | `jobs.<id>.needs` | Dependencies. Jobs with no dependency between them run in parallel |

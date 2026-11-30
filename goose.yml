@@ -28,7 +28,7 @@ params:
     description: Docker Hub account used to log in
   - name: namespace
     type: string
-    default: ""
+    default: ntoric
     description: Docker Hub user/org to push to (defaults to dockerhub_username)
   - name: platforms
     type: string
